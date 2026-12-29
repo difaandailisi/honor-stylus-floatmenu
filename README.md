@@ -112,6 +112,8 @@ HandwritingPenBattery/
 
 这些文档由 `scripts/check-architecture.py` 的 `ARCH-34` 守卫检查，防止代码修复后文档仍停留在旧结论。
 
+> **配套研究仓库**：[difaandailisi/honor-pencil-keyboard-research](https://github.com/difaandailisi/honor-pencil-keyboard-research) — 收录 Magic-Pencil 3 协议与 Sunshine / Moonlight V+ Windows Ink 全链路实现、磁吸键盘触摸板失效归因、USB 断连反馈及手写笔系统行为研究。
+
 ## 构建要求
 
 - JDK 21（直接使用 Android Studio 自带的 JBR 即可）
