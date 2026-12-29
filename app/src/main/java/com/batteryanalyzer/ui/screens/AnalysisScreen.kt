@@ -115,7 +115,10 @@ fun AnalysisScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column {
-                                    Text(device.displayName, fontWeight = FontWeight.Medium)
+                                    Text(device.displayName, fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 220.dp))
                                     Text(if (deviceConnected) "已连接" else "未连接",
                                         fontSize = 12.sp, color = colors.textSecondary)
                                 }
@@ -141,6 +144,9 @@ fun AnalysisScreen(
                         modifier = Modifier.size(64.dp), tint = colors.textSecondary)
                     Spacer(modifier = Modifier.height(12.dp))
                     Text("请先选择设备", color = colors.textSecondary, fontSize = 16.sp)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text("前往「扫描设备」连接手写笔后即可查看长时分析",
+                        color = colors.textSecondary, fontSize = 12.sp)
                 }
             }
             return@Scaffold
@@ -263,7 +269,7 @@ fun AnalysisScreen(
                                 TimeDimension.MONTHS -> "• 按月聚合月均电量，观察季节性变化规律"
                                 TimeDimension.YEARS -> "• 按年聚合年均电量，反映长期电池衰减趋势"
                             },
-                            fontSize = 10.sp,
+                            fontSize = 11.sp,
                             color = colors.textSecondary,
                             lineHeight = 14.sp
                         )
@@ -393,7 +399,7 @@ fun AnalysisScreen(
                                 Text("• 长时分析（本页）：完整0-100充电/100-0放电解计入健康度\n" +
                                      "• 短时分析（功耗页）：仅作灵敏参考，不计入健康度计算\n" +
                                      "• 健康度仅基于完整充放电循环数据评估",
-                                    fontSize = 10.sp, color = colors.textSecondary, lineHeight = 16.sp)
+                                    fontSize = 11.sp, color = colors.textSecondary, lineHeight = 16.sp)
                             }
                         }
                     }
@@ -499,7 +505,7 @@ fun LongTermHealthCard(
                 // 基于的数据来源说明
                 Spacer(modifier = Modifier.height(4.dp))
                 Text("基于 ${healthResult?.completeChargeCycles ?: 0} 次完整充电 + ${healthResult?.completeDischargeCycles ?: 0} 次完整放电解计算",
-                    fontSize = 10.sp, color = ChargingGreen.copy(alpha = 0.7f))
+                    fontSize = 11.sp, color = ChargingGreen.copy(alpha = 0.7f))
             }
         }
     }
@@ -542,7 +548,7 @@ private fun CompleteCycleCard(cycle: CompleteCycle, isCharge: Boolean) {
                     fontWeight = FontWeight.Bold, fontSize = 14.sp,
                     color = if (isCharge) ChargingGreen else DischargingOrange)
                 Text(String.format("%.0f min", cycle.durationMinutes.toFloat()),
-                    fontSize = 10.sp, color = colors.textSecondary)
+                    fontSize = 11.sp, color = colors.textSecondary)
             }
         }
     }

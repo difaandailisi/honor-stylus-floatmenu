@@ -1,16 +1,22 @@
 package com.batteryanalyzer.ui.screens
 
 import android.content.Context
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -34,12 +40,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,9 +56,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.batteryanalyzer.LocalAppColors
+import com.batteryanalyzer.data.PreferencesManager
 import com.batteryanalyzer.keymap.KeyMappingManager
+import com.batteryanalyzer.stylus.StylusKeyWatch
 import com.batteryanalyzer.stylus.StylusSimulator
+import com.batteryanalyzer.stylus.StylusTriggerGesture
 import com.batteryanalyzer.stylus.StylusVendorSystem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import com.batteryanalyzer.ui.theme.ChargingGreen
 import com.batteryanalyzer.ui.theme.DischargingOrange
 import com.batteryanalyzer.ui.theme.LowBatteryRed
@@ -83,13 +96,29 @@ fun StylusSimScreen(onBack: () -> Unit = {}) {
     var selectedMode by remember { mutableStateOf(StylusSimulator.Mode.OFF) }
     var intervalSec by remember { mutableStateOf(20) }
     var showUnpairDialog by remember { mutableStateOf(false) }
+    val stylusWatchActive by StylusKeyWatch.active.collectAsState()
+    val stylusWatchError by StylusKeyWatch.lastError.collectAsState()
+    val recentStylusEvents by StylusKeyWatch.recentEvents.collectAsState()
+    var stylusWatchMsg by remember { mutableStateOf<String?>(null) }
+    val prefs = remember(context.applicationContext) { PreferencesManager(context.applicationContext) }
+    val savedGestureId by prefs.stylusMenuGesture.collectAsState(initial = StylusTriggerGesture.DEFAULT.id)
+    var selectedGesture by remember { mutableStateOf(StylusTriggerGesture.fromId(savedGestureId)) }
+    val scope = rememberCoroutineScope()
 
-    // 进入页面刷新一次；随后每 3 秒刷新环境展示（只读 Settings，开销极低）
+    LaunchedEffect(savedGestureId) {
+        selectedGesture = StylusTriggerGesture.fromId(savedGestureId)
+    }
+    LaunchedEffect(selectedGesture) {
+        StylusKeyWatch.setGesture(selectedGesture)
+    }
+
+    // 进入页面刷新一次；随后每 10 秒在 IO 线程刷新环境（getPackageInfo/Settings/Shizuku ping 不阻塞主线程）
     LaunchedEffect(Unit) {
-        StylusSimulator.refreshEnv(context)
         while (true) {
-            kotlinx.coroutines.delay(3000)
-            StylusSimulator.refreshEnv(context)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                StylusSimulator.refreshEnv(context)
+            }
+            kotlinx.coroutines.delay(10_000)
         }
     }
 
@@ -98,9 +127,9 @@ fun StylusSimScreen(onBack: () -> Unit = {}) {
         if (!running) selectedMode = StylusSimulator.Mode.OFF
     }
 
-    // 前置条件失效时自动取消对应模式的选择
-    LaunchedEffect(env.bleConnected) {
-        if (selectedMode == StylusSimulator.Mode.FOLLOW && !env.bleConnected) {
+    // 前置条件失效时自动取消对应模式的选择（统一真笔事实源，不再死绑 App BLE）
+    LaunchedEffect(env.hasRealPen) {
+        if (selectedMode == StylusSimulator.Mode.FOLLOW && !env.hasRealPen) {
             selectedMode = StylusSimulator.Mode.OFF
         }
     }
@@ -146,8 +175,10 @@ fun StylusSimScreen(onBack: () -> Unit = {}) {
                     if (env.isTakenOver) ChargingGreen else colors.textSecondary)
                 EnvRow("磁吸/充电", env.chargingText, colors.textSecondary)
                 EnvRow("系统型号", env.modelNumber ?: "未知", colors.textSecondary)
+                EnvRow("真笔判定", if (env.hasRealPen) "已连接真笔" else "未检测到真笔",
+                    if (env.hasRealPen) ChargingGreen else LowBatteryRed)
                 EnvRow("BLE 连接", if (env.bleConnected) "已连接" else "未连接",
-                    if (env.bleConnected) ChargingGreen else LowBatteryRed)
+                    if (env.bleConnected) ChargingGreen else colors.textSecondary)
                 EnvRow("识别到的笔", env.penModelLabel,
                     if (env.isTargetPen) ChargingGreen else DischargingOrange)
             }
@@ -210,19 +241,20 @@ fun StylusSimScreen(onBack: () -> Unit = {}) {
                     desc = "只驱动悬浮菜单状态机把它顶出来，绝不写型号 / 电量 / 名字等任何笔身份键。" +
                         "无真实笔时临时开 conn=2 顶出菜单、随后关回 0，全程不留假笔状态；" +
                         "因此可独立使用、也可在 A 之后直接切换（不会把菜单一起清掉）。" +
-                        if (env.connectionState == 0) "当前 conn=0，启动后将临时开/关 conn 顶出菜单。" else "当前 conn=${env.connectionState}（真实笔，不碰）。",
+                        if (env.hasRealPen) "当前 conn=${env.connectionState}（真实笔，不碰）。"
+                        else "当前 conn=${env.connectionState}，启动后将临时开/关 conn 顶出菜单。",
                     onClick = { selectedMode = StylusSimulator.Mode.FORCE_MENU }
                 )
                 ModeOption(
                     selected = selectedMode == StylusSimulator.Mode.FOLLOW,
-                    enabled = usable && !isHuawei && env.bleConnected,
+                    enabled = usable && !isHuawei && env.hasRealPen,
                     title = "B · 真笔跟随",
-                    desc = if (env.bleConnected) {
+                    desc = if (env.hasRealPen) {
                         "已识别：${env.penModelLabel}。磁吸充电 → 菜单消失；取下不充电 → 菜单出现。" +
-                            "★ 本模式不伪造「有笔」，只跟随真实磁吸状态，判定依据是 App 自己的 BLE 连接。"
+                            "★ 本模式不伪造「有笔」，只跟随真实磁吸状态；真笔判定以系统连接态为主、BLE 为辅。"
                     } else {
-                        "未检测到已连接的手写笔。请先在「仪表盘」连接你的 " +
-                            "M-Pencil 2/3 (CD54/CD54S)、M-Pencil Pro 或荣耀笔。"
+                        "未检测到已连接的手写笔（系统连接态与 BLE 均未报告真笔）。" +
+                            "请连接 M-Pencil 2/3 (CD54/CD54S)、M-Pencil Pro 或荣耀笔。"
                     },
                     onClick = { selectedMode = StylusSimulator.Mode.FOLLOW }
                 )
@@ -255,7 +287,7 @@ fun StylusSimScreen(onBack: () -> Unit = {}) {
                             )
                         },
                         enabled = usable && selectedMode != StylusSimulator.Mode.OFF && !running &&
-                            (selectedMode != StylusSimulator.Mode.FOLLOW || env.bleConnected),
+                            (selectedMode != StylusSimulator.Mode.FOLLOW || env.hasRealPen),
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
                     ) {
@@ -295,6 +327,133 @@ fun StylusSimScreen(onBack: () -> Unit = {}) {
                         fontSize = 11.sp, color = DischargingOrange
                     )
                 }
+            }
+
+            // ===== 真笔键值开关悬浮菜单 =====
+            SectionCard(title = "真笔键值开关悬浮菜单") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "选择触发手势，一键切换悬浮菜单",
+                            fontSize = 13.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            "独立于 A/B/C 模式与页面停留；由底层 evdev 捕获（无障碍层收不到 OEM 键），" +
+                                "仅在真笔连接时生效，需 Shizuku 授权。",
+                            fontSize = 11.sp, color = colors.textSecondary, lineHeight = 16.sp
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = stylusWatchActive,
+                        onCheckedChange = { on ->
+                            if (on) StylusKeyWatch.start(context, selectedGesture) { stylusWatchMsg = it }
+                            else {
+                                StylusKeyWatch.stop()
+                                stylusWatchMsg = "已停止真笔键值监听"
+                            }
+                        },
+                        enabled = isHonor
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                Text("触发手势", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary)
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StylusTriggerGesture.entries.forEach { option ->
+                        GestureOptionCard(
+                            selected = selectedGesture == option,
+                            title = option.title,
+                            badge = when (option) {
+                                StylusTriggerGesture.DOUBLE -> "推荐 · 两次755"
+                                StylusTriggerGesture.SINGLE -> "单次755"
+                            },
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                selectedGesture = option
+                                StylusKeyWatch.setGesture(option)
+                                scope.launch(Dispatchers.IO) { prefs.setStylusMenuGesture(option.id) }
+                                stylusWatchMsg = "已选择「${option.title}」" +
+                                    if (stylusWatchActive) "，监听已即时生效" else "，开启上方开关后生效"
+                            }
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    when (selectedGesture) {
+                        StylusTriggerGesture.DOUBLE ->
+                            "双击笔身：两次 755（evdev 240）间隔 < 500ms 触发，与系统双击语义一致，最稳定。"
+                        StylusTriggerGesture.SINGLE ->
+                            "单击笔身：单次 755 短按后等待 550ms 确认，双击不会误触发两次单击。"
+                    } + " 755 是系统识别双击后发出的瞬时键，无持续按住信号，故不提供长按；开启下方实时采样可核对真机事件。",
+                    fontSize = 11.sp, color = colors.textSecondary, lineHeight = 16.sp
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+                StatusLine(
+                    active = stylusWatchActive,
+                    text = if (stylusWatchActive) {
+                        "监听中 · ${selectedGesture.title}切换悬浮菜单"
+                    } else {
+                        "未开启" + if (!env.shizukuGranted) "　·　Shizuku 未授权，请先到「设置 → 权限与注入状态」授权" else ""
+                    },
+                    warn = !env.shizukuGranted && !stylusWatchActive
+                )
+                if (stylusWatchError != null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text("启动失败：${stylusWatchError}", fontSize = 11.sp, color = LowBatteryRed)
+                }
+                if (stylusWatchMsg != null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(stylusWatchMsg!!, fontSize = 11.sp, color = colors.textSecondary)
+                }
+                // 实时事件采样：让用户直接看到真机笔身到底上报了什么，避免盲调阈值
+                if (stylusWatchActive) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        "实时按键采样（最近 6 条 · 请分别试单击/双击笔身）",
+                        fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (colors.isDark) colors.background else colors.card
+                        ),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                            if (recentStylusEvents.isEmpty()) {
+                                Text(
+                                    "等待笔身按键事件…（若点击后仍为空，说明本机该手势未上报 evdev 240）",
+                                    fontSize = 11.sp, color = colors.textSecondary
+                                )
+                            } else {
+                                recentStylusEvents.forEach { line ->
+                                    Text(
+                                        line,
+                                        fontSize = 11.sp,
+                                        color = colors.textPrimary,
+                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { stylusWatchMsg = StylusSimulator.toggleMenu(context) },
+                    enabled = usable && env.hasRealPen,
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("手动测试：切换一次悬浮菜单（需真笔连接）") }
             }
 
             // ===== 恢复原始状态 =====
@@ -412,6 +571,69 @@ private fun ModeOption(
             Spacer(modifier = Modifier.height(2.dp))
             Text(desc, fontSize = 11.sp, color = colors.textSecondary, lineHeight = 16.sp)
         }
+    }
+}
+
+/** 二选一手势卡片：选中态用主色描边与浅底，未选中保持克制中性色 */
+@Composable
+private fun GestureOptionCard(
+    selected: Boolean,
+    title: String,
+    badge: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val colors = LocalAppColors.current
+    Card(
+        modifier = modifier.clickable(onClick = onClick),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) PrimaryBlue else colors.textSecondary.copy(alpha = 0.22f)
+        ),
+        colors = CardDefaults.cardColors(
+            containerColor = if (selected) {
+                PrimaryBlue.copy(alpha = if (colors.isDark) 0.20f else 0.10f)
+            } else {
+                colors.background
+            }
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 12.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                title,
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) PrimaryBlue else colors.textPrimary
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                badge,
+                fontSize = 11.sp,
+                color = if (selected) PrimaryBlue else colors.textSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun StatusLine(active: Boolean, text: String, warn: Boolean = false) {
+    val colors = LocalAppColors.current
+    val dot = when {
+        active -> ChargingGreen
+        warn -> DischargingOrange
+        else -> colors.textSecondary
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(modifier = Modifier.size(8.dp).background(dot, CircleShape))
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(text, fontSize = 11.sp, color = if (active) ChargingGreen else colors.textSecondary)
     }
 }
 

@@ -38,6 +38,16 @@ val TextOnDark = Color(0xFFE0E0E0)
 val TextPrimaryDark = Color(0xFFE0E0E0)
 val TextSecondaryDark = Color(0xFF9E9E9E)
 
+// 语义状态色：警告卡片与蓝牙设备分类（UI 禁止裸 Color(0x...)，全部经此token）
+val WarningOrangeDark = Color(0xFFE65100)
+val WarningRedDark = Color(0xFFC62828)
+val WarningCardBg = Color(0xFFFFF3E0)
+val ErrorCardBg = Color(0xFFFFEBEE)
+val CategoryAudio = Color(0xFFE91E63)
+val CategoryWearable = Color(0xFF9C27B0)
+val CategoryComputer = Color(0xFF607D8B)
+val CategoryOtherBle = Color(0xFF00BCD4)
+
 /**
  * 根据深色模式返回对应的主题色配色
  */

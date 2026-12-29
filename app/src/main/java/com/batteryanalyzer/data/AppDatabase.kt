@@ -349,6 +349,9 @@ data class AggregatedRecordEntity(
  */
 @Dao
 interface DeviceKeyMappingDao {
+    @Query("SELECT * FROM device_key_mappings ORDER BY id ASC")
+    suspend fun getAll(): List<DeviceKeyMapping>
+
     @Query("SELECT * FROM device_key_mappings WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): DeviceKeyMapping?
 
@@ -385,6 +388,9 @@ interface DeviceKeyMappingDao {
 
     @Query("UPDATE device_key_mappings SET targetKeyCode = :code, targetLabel = :label, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateTargetById(id: Long, code: Int, label: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE device_key_mappings SET actionType = :actionType, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateActionById(id: Long, actionType: String, updatedAt: Long = System.currentTimeMillis())
 
     @Query("SELECT COUNT(*) FROM device_key_mappings WHERE deviceId = :deviceId")
     suspend fun countByDeviceId(deviceId: Long): Int
@@ -427,7 +433,7 @@ interface CustomKeyCodeDao {
         DeviceInfo::class, BatteryRecord::class, AggregatedRecordEntity::class,
         DeviceKeyMapping::class, CustomKeyCode::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -552,9 +558,19 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v8 → v9：device_key_mappings 新增 actionType，支持将键值映射为「弹出软键盘」动作
+         */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE device_key_mappings ADD COLUMN actionType TEXT NOT NULL DEFAULT 'KEY'")
+            }
+        }
+
         /** 所有已注册的迁移路径，按版本顺序排列 */
         val ALL_MIGRATIONS = arrayOf(
-            MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8
+            MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
+            MIGRATION_8_9
         )
     }
 }

@@ -30,7 +30,9 @@ data class ScanResult(
     val rssi: Int,
     val scanRecord: ScanRecord?,
     val deviceName: String,
-    val deviceType: DeviceType
+    val deviceType: DeviceType,
+    /** 系统中已配对设备：已连接时会停止广播，无法通过 BLE 扫描发现 */
+    val isBonded: Boolean = false
 )
 
 enum class DeviceType {
@@ -364,6 +366,9 @@ class BleManager private constructor(private val context: Context) {
         lastScanUpdateTime = 0L
         _isScanning.value = true
 
+        // ★ 已连接系统蓝牙的手写笔会停止广播，BLE 扫描天生扫不到；
+        // 先把已配对设备直接并入结果，让用户能看到并主动发起 GATT 连接
+        addBondedDevices()
         startBleScan(scope)
         // 【省电优化】经典蓝牙发现默认关闭，仅在用户手动触发时开启
         if (includeClassic) {
@@ -376,6 +381,35 @@ class BleManager private constructor(private val context: Context) {
             delay(SCAN_TIMEOUT_MS)
             stopScan()
         }
+    }
+
+    /**
+     * 合并系统已配对设备（含已连接系统蓝牙而停止广播的手写笔）。
+     * Android 12+ 缺少 BLUETOOTH_CONNECT 时 getBondedDevices() 会返回空集，必须提前校验。
+     */
+    @SuppressLint("MissingPermission")
+    private fun addBondedDevices() {
+        if (!hasConnectPermission()) return
+        val bonded = try {
+            bluetoothAdapter.bondedDevices
+        } catch (e: SecurityException) {
+            Log.w(TAG, "读取已配对设备失败: ${e.message}")
+            return
+        }
+        bonded.forEach { device ->
+            if (shouldSkipDevice(device, false)) return@forEach
+            val name = device.name ?: "未知设备"
+            val deviceType = classifyDevice(name, false, false)
+            seenDevices[device.address] = ScanResult(
+                device = device,
+                rssi = -1,
+                scanRecord = null,
+                deviceName = name,
+                deviceType = deviceType,
+                isBonded = true
+            )
+        }
+        emitScanResultsThrottled()
     }
 
     private fun startBleScan(scope: CoroutineScope) {
@@ -449,7 +483,8 @@ class BleManager private constructor(private val context: Context) {
         val deviceType = classifyDevice(name, false, false)
         val result = ScanResult(
             device = device, rssi = if (rssi == Short.MIN_VALUE.toInt()) -100 else rssi,
-            scanRecord = null, deviceName = name, deviceType = deviceType
+            scanRecord = null, deviceName = name, deviceType = deviceType,
+            isBonded = seenDevices[device.address]?.isBonded ?: isDeviceBonded(device.address)
         )
         seenDevices[device.address] = result
         emitScanResultsThrottled()
@@ -460,7 +495,10 @@ class BleManager private constructor(private val context: Context) {
         val now = System.currentTimeMillis()
         if (now - lastScanUpdateTime >= 500) {
             lastScanUpdateTime = now  // 先更新时间戳，防止并发线程重复进入
-            _scanResults.value = seenDevices.values.sortedByDescending { it.rssi }
+            // 已配对设备优先展示（系统已连接时不会广播，避免被扫到的新设备挤到列表底部）
+            _scanResults.value = seenDevices.values.sortedWith(
+                compareByDescending<ScanResult> { it.isBonded }.thenByDescending { it.rssi }
+            )
         }
     }
 
@@ -1102,7 +1140,8 @@ class BleManager private constructor(private val context: Context) {
             if (shouldSkipDevice(device, hasBatteryService)) return
             val deviceType = classifyDevice(name, hasBatteryService, true)
             val scanResult = ScanResult(device = device, rssi = result.rssi,
-                scanRecord = result.scanRecord, deviceName = name, deviceType = deviceType)
+                scanRecord = result.scanRecord, deviceName = name, deviceType = deviceType,
+                isBonded = seenDevices[device.address]?.isBonded ?: isDeviceBonded(device.address))
             seenDevices[device.address] = scanResult
             emitScanResultsThrottled()
         }

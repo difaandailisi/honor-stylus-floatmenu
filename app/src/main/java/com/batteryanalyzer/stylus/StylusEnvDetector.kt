@@ -60,10 +60,14 @@ data class StylusEnv(
      * 由系统态推导：荣耀体系下，conn≠0 且 pstate=2（取下唤醒）且 attach=0（未吸附）时球出现。
      * 这是 UI 顶部「悬浮菜单是否开启」状态检测的核心依据。
      */
-    val menuVisible: Boolean = false
+    val menuVisible: Boolean = false,
+    /** 我们是否正在伪造 conn（A 模式 / C 模式开闸瞬间），此时 conn 不得当作真笔证据 */
+    val connForgedByUs: Boolean = false,
+    /** 单一事实源计算出的「真笔在连」：BLE 为主佐证 + 系统 conn 为主，排除我们伪造的 conn */
+    val realPenConnected: Boolean = false
 ) {
-    /** 是否有真笔连上（含"连上但未被接管"） */
-    val hasRealPen: Boolean get() = connectionState >= 1
+    /** 是否有真笔连上（含"连上但未被接管"）—— 全局唯一判定入口 */
+    val hasRealPen: Boolean get() = realPenConnected
 
     /** 是否已被系统笔包接管（此时 120Hz 等由系统负责） */
     val isTakenOver: Boolean get() = connectionState == 2
@@ -93,7 +97,7 @@ object StylusEnvDetector {
     /** 华为悬浮菜单包（系统原生接管，不可模拟） */
     private const val PKG_HUAWEI_FLOATMENU = "com.huawei.stylus.floatmenu"
 
-    fun detect(context: Context): StylusEnv {
+    fun detect(context: Context, connForgedByUs: Boolean = false): StylusEnv {
         val honor = isInstalled(context, PKG_HONOR_FLOATMENU)
         val huawei = isInstalled(context, PKG_HUAWEI_FLOATMENU)
 
@@ -119,7 +123,7 @@ object StylusEnvDetector {
             false
         }
 
-        // ★ BLE 侧信号（真笔跟随的可信来源，不受我们自己写过的 Settings 影响）
+        // ★ BLE 侧信号（真笔判定的辅助可信来源，不受我们自己写过的 Settings 影响）
         val bleMac = try {
             BleManager.getInstance(context).connectedDeviceMac.value
         } catch (t: Throwable) {
@@ -158,7 +162,13 @@ object StylusEnvDetector {
             isTargetPen = isTarget,
             penState = pstate,
             attachState = attach,
-            menuVisible = menuVisible
+            menuVisible = menuVisible,
+            connForgedByUs = connForgedByUs,
+            realPenConnected = RealPenResolver.hasRealPen(
+                connectionState = state.connectionState,
+                connForgedByUs = connForgedByUs,
+                bleConnected = bleConnected
+            )
         )
     }
 

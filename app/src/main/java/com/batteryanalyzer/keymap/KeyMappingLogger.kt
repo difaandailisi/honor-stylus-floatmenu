@@ -11,6 +11,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -34,8 +35,11 @@ object KeyMappingLogger {
     private const val TAG = "KeyMappingLogger"
     private const val LOG_FILE_NAME = "获取键值.txt"
     private const val MAX_LOG_SIZE_BYTES = 5 * 1024 * 1024L // 5MB 上限自动轮转
+    private const val FLUSH_COALESCE_MS = 200L // 合并 200ms 内的按键日志，避免每键一次文件 open/close
 
     private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault())
+    private val pendingEntries = ArrayDeque<LogEntry>()
+    private val flushScheduled = AtomicBoolean(false)
     private val writeExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "KeyMappingLogger").apply { priority = Thread.MIN_PRIORITY }
     }
@@ -502,6 +506,7 @@ object KeyMappingLogger {
      * 清空日志文件
      */
     fun clearLog() {
+        synchronized(pendingEntries) { pendingEntries.clear() }
         writeExecutor.execute {
             try {
                 val dir = logDir ?: return@execute
@@ -525,33 +530,59 @@ object KeyMappingLogger {
             Log.w(TAG, "Logger未初始化，丢弃日志: ${entry.opType.label}")
             return
         }
+        // 按键热路径只做内存入队，不触发文件 IO；由单后台线程按 200ms 批量落盘
+        synchronized(pendingEntries) { pendingEntries.add(entry) }
+        if (!flushScheduled.compareAndSet(false, true)) return
         writeExecutor.execute {
             try {
-                val dir = logDir ?: return@execute
-                val file = File(dir, LOG_FILE_NAME)
-
-                // 文件超过上限时轮转
-                if (file.exists() && file.length() > MAX_LOG_SIZE_BYTES) {
-                    val backup = File(dir, "获取键值_旧.txt")
-                    backup.delete()
-                    file.renameTo(backup)
-                    Log.i(TAG, "日志文件已轮转 (>${MAX_LOG_SIZE_BYTES / 1024 / 1024}MB)")
+                Thread.sleep(FLUSH_COALESCE_MS)
+            } catch (_: InterruptedException) {
+                // 被中断时立即落盘
+            } finally {
+                try {
+                    flushPendingEntries()
+                } finally {
+                    flushScheduled.set(false)
                 }
+            }
+        }
+    }
 
-                val isNewFile = !file.exists()
-                val writer = PrintWriter(FileWriter(file, true), true)
+    private fun flushPendingEntries() {
+        val batch: List<LogEntry>
+        synchronized(pendingEntries) {
+            if (pendingEntries.isEmpty()) return
+            batch = pendingEntries.toList()
+            pendingEntries.clear()
+        }
+        try {
+            val dir = logDir ?: return
+            val file = File(dir, LOG_FILE_NAME)
 
+            // 文件超过上限时轮转
+            if (file.exists() && file.length() > MAX_LOG_SIZE_BYTES) {
+                val backup = File(dir, "获取键值_旧.txt")
+                backup.delete()
+                file.renameTo(backup)
+                Log.i(TAG, "日志文件已轮转 (>${MAX_LOG_SIZE_BYTES / 1024 / 1024}MB)")
+            }
+
+            val isNewFile = !file.exists()
+            val writer = PrintWriter(FileWriter(file, true), true)
+            try {
                 if (isNewFile) {
                     writeHeader(file)
                     writer.println(formatHeader())
                 }
-
-                writer.println(formatEntry(entry))
-                writer.println()
+                batch.forEach { entry ->
+                    writer.println(formatEntry(entry))
+                    writer.println()
+                }
+            } finally {
                 writer.close()
-            } catch (e: Exception) {
-                Log.w(TAG, "写入日志失败: ${e.message}")
             }
+        } catch (e: Exception) {
+            Log.w(TAG, "写入日志失败: ${e.message}")
         }
     }
 

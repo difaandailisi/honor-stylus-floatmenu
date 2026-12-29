@@ -2,9 +2,19 @@ package com.batteryanalyzer.data
 
 import android.content.Context
 import android.util.Log
+import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.room.Room
 import com.batteryanalyzer.model.*
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlin.math.abs
 import org.json.JSONArray
 import org.json.JSONObject
@@ -21,6 +31,9 @@ class BatteryRepository(context: Context) {
 
     companion object {
         private const val TAG = "BatteryRepository"
+        /** 备份 schema 版本：1=仅设备+电量；2=全量（含键值映射、自定义键码、偏好） */
+        const val BACKUP_SCHEMA_VERSION = 2
+        private const val PREF_KEY_MAPPING = "key_mapping_prefs"
 
         /**
          * 根据设备名称/型号自动识别电池容量 (mAh)
@@ -144,8 +157,10 @@ class BatteryRepository(context: Context) {
      *  3. 重新编译即可
      *  参考：https://developer.android.com/training/data-storage/room/migrating-db-versions
      */
+    private val appContext = context.applicationContext
+
     private val db = Room.databaseBuilder(
-        context.applicationContext,
+        appContext,
         AppDatabase::class.java,
         "battery_analyzer.db"
     ).addMigrations(*AppDatabase.ALL_MIGRATIONS)
@@ -304,16 +319,19 @@ class BatteryRepository(context: Context) {
     /**
      * 导出全部手写笔设备（设备元信息 + 原始电量采样）为 JSON 字符串。
      */
+    /** 全量备份：手写笔设备与电量记录 + 键值映射 + 自定义键码 + 偏好设置（schemaVersion=2） */
     suspend fun exportBackup(): String {
         val pens = getAllDevicesList().filter { it.isHandwritingPen }
         val root = JSONObject().apply {
-            put("version", 1)
+            put("version", BACKUP_SCHEMA_VERSION)
+            put("schemaVersion", BACKUP_SCHEMA_VERSION)
             put("app", "BatteryAnalyzer")
             put("exportedAt", System.currentTimeMillis())
         }
         val arr = JSONArray()
         pens.forEach { dev ->
             val o = JSONObject().apply {
+                put("id", dev.id)
                 put("mac", dev.macAddress)
                 put("name", dev.name)
                 put("modelName", dev.modelName)
@@ -338,7 +356,56 @@ class BatteryRepository(context: Context) {
             arr.put(o)
         }
         root.put("devices", arr)
+
+        // ★ 全量配置：键值映射（Room）+ 自定义键码（Room）+ 偏好（SharedPreferences + DataStore）
+        val mappings = JSONArray()
+        keyMappingDao.getAll().forEach { m ->
+            mappings.put(JSONObject().apply {
+                put("id", m.id)
+                put("deviceId", m.deviceId)
+                put("sourceKeyCode", m.sourceKeyCode)
+                put("targetKeyCode", m.targetKeyCode)
+                put("sourceLabel", m.sourceLabel)
+                put("targetLabel", m.targetLabel)
+                put("isEnabled", m.isEnabled)
+                put("injectionMethod", m.injectionMethod)
+                put("actionType", m.actionType)
+                put("createdAt", m.createdAt)
+                put("updatedAt", m.updatedAt)
+            })
+        }
+        root.put("keyMappings", mappings)
+
+        val customCodes = JSONArray()
+        customKeyCodeDao.getAll().forEach { c ->
+            customCodes.put(JSONObject().apply {
+                put("code", c.code)
+                put("name", c.name)
+                put("category", c.category)
+                put("description", c.description)
+                put("createdAt", c.createdAt)
+            })
+        }
+        root.put("customKeyCodes", customCodes)
+
+        val preferences = JSONObject()
+        val sp = appContext.getSharedPreferences(PREF_KEY_MAPPING, Context.MODE_PRIVATE)
+        preferences.put(PREF_KEY_MAPPING, JSONObject().apply {
+            sp.all.forEach { (k, v) -> toJsonValue(v)?.let { put(k, it) } }
+        })
+        preferences.put("settings", JSONObject().apply {
+            appContext.dataStore.data.first().asMap().forEach { (k, v) -> toJsonValue(v)?.let { put(k.name, it) } }
+        })
+        root.put("preferences", preferences)
         return root.toString(2)
+    }
+
+    private fun toJsonValue(v: Any?): Any? = when (v) {
+        is Boolean, is Int, is Long, is String -> v
+        is Float -> v.toDouble()
+        is Double -> v
+        is Set<*> -> JSONArray(v)
+        else -> null
     }
 
     /**
@@ -349,8 +416,12 @@ class BatteryRepository(context: Context) {
      */
     suspend fun importBackup(json: String): Int {
         val root = JSONObject(json)
+        require(root.optString("app", "BatteryAnalyzer") == "BatteryAnalyzer") { "不是本应用的备份文件" }
+        val schemaVersion = root.optInt("schemaVersion", root.optInt("version", 1))
+        require(schemaVersion in 1..BACKUP_SCHEMA_VERSION) { "不支持的备份版本: $schemaVersion" }
         val arr = root.optJSONArray("devices") ?: return 0
         var imported = 0
+        val idRemap = mutableMapOf<Long, Long>()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
             val mac = o.optString("mac", "")
@@ -419,9 +490,111 @@ class BatteryRepository(context: Context) {
             if (existing != null && !existing.isHandwritingPen) {
                 deviceDao.updateHandwritingPen(existing.id, true)
             }
+            idRemap[o.optLong("id", -1L)] = deviceId
             imported++
         }
+        // v2 全量配置：恢复键值映射、自定义键码与偏好设置
+        if (schemaVersion >= 2) {
+            importKeyMappings(root.optJSONArray("keyMappings"), idRemap)
+            importCustomKeyCodes(root.optJSONArray("customKeyCodes"))
+            importPreferences(root.optJSONObject("preferences"))
+        }
         return imported
+    }
+
+    /** 恢复键值映射：按 (deviceId, sourceKeyCode, targetKeyCode, actionType) 去重，并重映射设备 ID */
+    private suspend fun importKeyMappings(arr: JSONArray?, idRemap: Map<Long, Long>) {
+        if (arr == null || arr.length() == 0) return
+        val validDeviceIds = getAllDevicesList().map { it.id }.toSet()
+        val existing = keyMappingDao.getAll()
+            .map { listOf(it.deviceId, it.sourceKeyCode, it.targetKeyCode, it.actionType) }.toSet()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val rawDeviceId = o.optLong("deviceId", -1L)
+            val deviceId = idRemap[rawDeviceId] ?: rawDeviceId
+            if (deviceId !in validDeviceIds) continue
+            val source = o.optInt("sourceKeyCode", -1)
+            val target = o.optInt("targetKeyCode", -1)
+            val actionType = o.optString("actionType", DeviceKeyMapping.ACTION_KEY)
+            if (source < 0) continue
+            if (!DeviceKeyMapping.isRuleReady(
+                    DeviceKeyMapping(deviceId = deviceId, sourceKeyCode = source, targetKeyCode = target, actionType = actionType)
+                )
+            ) continue
+            val dedupKey = listOf(deviceId, source, target, actionType)
+            if (dedupKey in existing) continue
+            keyMappingDao.insert(
+                DeviceKeyMapping(
+                    deviceId = deviceId,
+                    sourceKeyCode = source,
+                    targetKeyCode = target,
+                    sourceLabel = o.optString("sourceLabel", ""),
+                    targetLabel = o.optString("targetLabel", ""),
+                    isEnabled = o.optBoolean("isEnabled", false),
+                    injectionMethod = o.optString("injectionMethod", ""),
+                    actionType = actionType,
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                    updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+                )
+            )
+        }
+    }
+
+    private suspend fun importCustomKeyCodes(arr: JSONArray?) {
+        if (arr == null || arr.length() == 0) return
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val code = o.optInt("code", -1)
+            if (code < 0) continue
+            customKeyCodeDao.insertIfNotExists(
+                CustomKeyCode(
+                    code = code,
+                    name = o.optString("name", ""),
+                    category = o.optString("category", "CUSTOM"),
+                    description = o.optString("description", ""),
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                )
+            )
+        }
+    }
+
+    /** 恢复偏好：只写备份中存在的键，不清除本机新增配置 */
+    private suspend fun importPreferences(prefs: JSONObject?) {
+        if (prefs == null) return
+        prefs.optJSONObject(PREF_KEY_MAPPING)?.let { spJson ->
+            val editor = appContext.getSharedPreferences(PREF_KEY_MAPPING, Context.MODE_PRIVATE).edit()
+            for (k in spJson.keys()) {
+                when (val v = spJson.opt(k)) {
+                    is Boolean -> editor.putBoolean(k, v)
+                    is Int -> editor.putInt(k, v)
+                    is Long -> editor.putLong(k, v)
+                    is Double -> editor.putFloat(k, v.toFloat())
+                    is String -> editor.putString(k, v)
+                    is JSONArray -> editor.putStringSet(k, (0 until v.length()).map { v.optString(it) }.toSet())
+                }
+            }
+            editor.apply()
+        }
+        prefs.optJSONObject("settings")?.let { dsJson ->
+            appContext.dataStore.edit { dst ->
+                for (k in dsJson.keys()) {
+                    applyPreferenceValue(dst, k, dsJson.opt(k))
+                }
+            }
+        }
+    }
+
+    private fun applyPreferenceValue(dst: MutablePreferences, name: String, value: Any?) {
+        when (value) {
+            is Boolean -> dst[booleanPreferencesKey(name)] = value
+            is Int -> dst[intPreferencesKey(name)] = value
+            is Long -> dst[longPreferencesKey(name)] = value
+            is Double -> dst[doublePreferencesKey(name)] = value
+            is String -> dst[stringPreferencesKey(name)] = value
+            is JSONArray -> dst[stringSetPreferencesKey(name)] =
+                (0 until value.length()).map { value.optString(it) }.toSet()
+            is Float -> dst[floatPreferencesKey(name)] = value
+        }
     }
 
     /** v5.0: 获取所有设备（含输入设备），用于键值映射 */

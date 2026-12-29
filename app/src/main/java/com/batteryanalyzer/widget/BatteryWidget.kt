@@ -24,6 +24,7 @@ import com.batteryanalyzer.MainActivity
 import com.batteryanalyzer.R
 import com.batteryanalyzer.data.BatteryRepository
 import com.batteryanalyzer.data.PreferencesManager
+import com.batteryanalyzer.util.DeviceDisplayNames
 import kotlinx.coroutines.flow.firstOrNull
 
 /**
@@ -53,13 +54,23 @@ class BatteryWidget : GlanceAppWidget() {
             else -> prefs.selectedDeviceId.firstOrNull() ?: -1L
         }
 
-        val device = if (selectedId > 0) repo.getDeviceById(selectedId)
+        // 若配置/选中的设备是无电量的输入设备，回退到最近有 BLE 电量读数的设备
+        val allDevices = repo.getAllDevices().firstOrNull() ?: emptyList()
+        val candidates = allDevices.map { dev ->
+            WidgetDeviceSelector.Candidate(
+                deviceId = dev.id,
+                hasBatteryLevel = (repo.getLatestRecord(dev.id)?.batteryLevel ?: -1) >= 0,
+                lastSeenTime = dev.lastSeenTime,
+            )
+        }
+        val resolvedId = WidgetDeviceSelector.resolveSingle(selectedId, candidates)
+        val device = if (resolvedId > 0) repo.getDeviceById(resolvedId)
         else repo.getConnectedDevice()
         val latestRecord = device?.id?.let { repo.getLatestRecord(it) }
 
         val level = latestRecord?.batteryLevel ?: -1
         val isCharging = latestRecord?.isCharging ?: false
-        val deviceName = device?.displayName ?: "未连接"
+        val deviceName = DeviceDisplayNames.shortName(device?.displayName)
         val deviceMac = device?.macAddress ?: ""
         val actualDeviceId = device?.id ?: -1L
 
@@ -194,16 +205,16 @@ class BatteryWidget : GlanceAppWidget() {
             level >= 50 -> GREEN
             else -> BLUE
         }
-        val filled = (level.coerceIn(0, 100) / 5).coerceIn(0, 20)
-        val empty = 20 - filled
+        val filled = (level.coerceIn(0, 100) / 10).coerceIn(0, 10)
+        val empty = 10 - filled
 
         Box(
             modifier = GlanceModifier.fillMaxWidth().height(8.dp)
                 .background(barBg).cornerRadius(4.dp)
         ) {
             Row(modifier = GlanceModifier.fillMaxWidth().height(8.dp)) {
-                Text(text = "█".repeat(filled), style = TextStyle(color = barColor, fontSize = 6.sp))
-                Text(text = "█".repeat(empty), style = TextStyle(color = barBg, fontSize = 6.sp))
+                Text(text = "█".repeat(filled), style = TextStyle(color = barColor, fontSize = 8.sp), maxLines = 1)
+                Text(text = "█".repeat(empty), style = TextStyle(color = barBg, fontSize = 8.sp), maxLines = 1)
             }
         }
     }

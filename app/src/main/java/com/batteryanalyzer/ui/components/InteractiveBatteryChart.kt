@@ -224,9 +224,9 @@ fun InteractiveBatteryChart(
                     currentDurationMs < 86_400_000L -> SimpleDateFormat("HH:mm", Locale.getDefault())
                     else -> SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
                 }
-                Text(fmt.format(Date(viewStartMs)), fontSize = 10.sp, color = colors.textSecondary)
-                Text("双指缩放 / 拖动平移", fontSize = 10.sp, color = colors.textSecondary.copy(alpha = 0.5f))
-                Text(fmt.format(Date(viewEndMs)), fontSize = 10.sp, color = colors.textSecondary)
+                Text(fmt.format(Date(viewStartMs)), fontSize = 11.sp, color = colors.textSecondary)
+                Text("双指缩放 / 拖动平移", fontSize = 11.sp, color = colors.textSecondary.copy(alpha = 0.5f))
+                Text(fmt.format(Date(viewEndMs)), fontSize = 11.sp, color = colors.textSecondary)
             }
         }
 
@@ -236,7 +236,7 @@ fun InteractiveBatteryChart(
         ) {
             Text(
                 "双指捏合缩放 · 拖动平移 · 点击标签切换",
-                fontSize = 10.sp,
+                fontSize = 11.sp,
                 color = colors.textSecondary.copy(alpha = 0.45f)
             )
         }
@@ -277,6 +277,18 @@ private fun ZoomableChartCanvas(
             },
             Locale.getDefault()
         )
+    }
+
+    // ★ Paint 提到 remember：避免在 Canvas draw 阶段每帧分配对象导致缩放/拖动掉帧
+    val yLabelPaint = remember(colors.textSecondary) {
+        createNativeTextPaint(colors.textSecondary, 22f, android.graphics.Paint.Align.LEFT)
+    }
+    val xLabelTextSize = if (currentDurationMs < 600_000L) 16f else 18f
+    val xLabelPaint = remember(colors.textSecondary, xLabelTextSize) {
+        createNativeTextPaint(colors.textSecondary, xLabelTextSize, android.graphics.Paint.Align.CENTER)
+    }
+    val legendPaint = remember(colors.textSecondary) {
+        createNativeTextPaint(colors.textSecondary, 15f, android.graphics.Paint.Align.LEFT)
     }
 
     Canvas(
@@ -326,23 +338,12 @@ private fun ZoomableChartCanvas(
 
         if (records.size < 2) return@Canvas
 
-        // ===== 网格线和Y轴标签 =====
-        val paintGrid = android.graphics.Paint().apply {
-            color = android.graphics.Color.parseColor("#E0E0E0")
-            strokeWidth = 1f
-        }
-        val paintLabel = android.graphics.Paint().apply {
-            textSize = 22f
-            color = android.graphics.Color.GRAY
-            textAlign = android.graphics.Paint.Align.LEFT
-            isAntiAlias = true
-        }
-
+        // ===== 网格线和Y轴标签（走主题 token，消除硬编码 Color.LightGray） =====
         for (i in 0..4) {
             val y = chartTop + (chartBottom - chartTop) * i / 4
             val label = "${100 - i * 25}%"
-            drawLine(color = Color.LightGray.copy(alpha = 0.2f), start = Offset(chartLeft, y), end = Offset(chartRight, y), strokeWidth = 1f)
-            drawContext.canvas.nativeCanvas.drawText(label, -42f, y + 5f, paintLabel)
+            drawLine(color = colors.textSecondary.copy(alpha = 0.15f), start = Offset(chartLeft, y), end = Offset(chartRight, y), strokeWidth = 1f)
+            drawContext.canvas.nativeCanvas.drawText(label, -42f, y + 5f, yLabelPaint)
         }
 
         // ===== 充电区域着色 =====
@@ -405,18 +406,7 @@ private fun ZoomableChartCanvas(
             }
         }
 
-        // ===== X轴时间标签 =====
-        // 【修复】使用 CENTER 对齐 + 正确的 x 坐标，确保时间文字可见
-        val paintXLabel = android.graphics.Paint().apply {
-            textSize = when {
-                currentDurationMs < 600_000L -> 16f
-                else -> 18f
-            }
-            color = android.graphics.Color.DKGRAY
-            textAlign = android.graphics.Paint.Align.CENTER  // 居中对齐
-            isAntiAlias = true
-        }
-
+        // ===== X轴时间标签（CENTER 对齐 + 复用 remember Paint） =====
         val labelCount = when {
             records.size <= 5 -> records.size
             currentDurationMs < 86_400_000L -> 6
@@ -431,7 +421,7 @@ private fun ZoomableChartCanvas(
                 val x = chartLeft + (chartRight - chartLeft) * ((record.timestamp - viewStartMs) / totalDurMs).coerceIn(0f, 1f)
                 // 确保在画布范围内才绘制
                 if (x >= chartLeft && x <= chartRight) {
-                    drawContext.canvas.nativeCanvas.drawText(label, x, chartBottom + 20f, paintXLabel)
+                    drawContext.canvas.nativeCanvas.drawText(label, x, chartBottom + 20f, xLabelPaint)
                 }
             }
         }
@@ -439,13 +429,6 @@ private fun ZoomableChartCanvas(
         // ===== 图例 =====
         if (showLegend) {
             val legendY = chartTop + 12f
-            val legendPaint = android.graphics.Paint().apply {
-                textSize = 15f
-                color = android.graphics.Color.DKGRAY
-                textAlign = android.graphics.Paint.Align.LEFT
-                isAntiAlias = true
-            }
-
             drawCircle(ChargingGreen, 5f, Offset(chartRight - 90f, legendY))
             drawContext.canvas.nativeCanvas.drawText("充电", chartRight - 82f, legendY + 5f, legendPaint)
 
@@ -453,4 +436,21 @@ private fun ZoomableChartCanvas(
             drawContext.canvas.nativeCanvas.drawText("耗电", chartRight - 32f, legendY + 5f, legendPaint)
         }
     }
+}
+
+/** 把主题 token 的 Compose Color 转成原生 Paint 颜色，避免暗色模式下硬编码深灰字看不清 */
+internal fun createNativeTextPaint(
+    color: androidx.compose.ui.graphics.Color,
+    textSize: Float,
+    align: android.graphics.Paint.Align
+): android.graphics.Paint = android.graphics.Paint().apply {
+    this.textSize = textSize
+    this.color = android.graphics.Color.argb(
+        (color.alpha * 255).toInt().coerceIn(0, 255),
+        (color.red * 255).toInt().coerceIn(0, 255),
+        (color.green * 255).toInt().coerceIn(0, 255),
+        (color.blue * 255).toInt().coerceIn(0, 255),
+    )
+    this.textAlign = align
+    isAntiAlias = true
 }

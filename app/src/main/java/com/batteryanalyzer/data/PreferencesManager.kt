@@ -12,7 +12,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
-private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
+internal val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
 /**
  * 偏好设置管理器 - 持久化用户设置
@@ -29,6 +29,11 @@ class PreferencesManager(private val context: Context) {
         // v5.1: 键值映射开关及最近使用的设备
         private val KEY_MAPPING_ENABLED = booleanPreferencesKey("key_mapping_enabled")
         private val KEY_MAPPING_DEVICE_ID = longPreferencesKey("key_mapping_device_id")
+
+        // 真笔「键值开关悬浮菜单」触发手势（0=双击 / 1=单击 / 2=长按）
+        private val KEY_STYLUS_MENU_GESTURE = intPreferencesKey("stylus_menu_gesture")
+        // 首次打开引导页完成标记
+        private val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
 
         // 兼容旧版全局阈值键（v2.x 升级到 v3.0 时用作默认值来源）
         @Deprecated("请使用每设备独立阈值", ReplaceWith("getDeviceChargeAlertLevel(deviceId)"))
@@ -157,6 +162,29 @@ class PreferencesManager(private val context: Context) {
     suspend fun setKeyMappingDeviceId(deviceId: Long) {
         context.dataStore.edit { preferences ->
             preferences[KEY_MAPPING_DEVICE_ID] = deviceId
+        }
+    }
+
+    // -------- 真笔手势与首次引导 --------
+
+    val stylusMenuGesture: Flow<Int> = context.dataStore.data.map { preferences ->
+        preferences[KEY_STYLUS_MENU_GESTURE] ?: 0
+    }
+
+    suspend fun setStylusMenuGesture(gestureId: Int) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_STYLUS_MENU_GESTURE] = gestureId.coerceIn(0, 2)
+        }
+    }
+
+    /** null 表示尚未加载完成，避免老用户启动时闪现引导页 */
+    val onboardingCompleted: Flow<Boolean?> = context.dataStore.data.map { preferences ->
+        preferences[KEY_ONBOARDING_COMPLETED]
+    }
+
+    suspend fun setOnboardingCompleted(completed: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_ONBOARDING_COMPLETED] = completed
         }
     }
 

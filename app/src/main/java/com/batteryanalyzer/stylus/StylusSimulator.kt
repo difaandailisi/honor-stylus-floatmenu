@@ -79,6 +79,18 @@ object StylusSimulator {
     private val _lastWriteTime = MutableStateFlow(0L)
     val lastWriteTime: StateFlow<Long> = _lastWriteTime.asStateFlow()
 
+    /** 当前 conn 是否由我们伪造（A 模式 / C 模式开闸瞬间）；真笔判定的排斥标志 */
+    private val _connForged = MutableStateFlow(false)
+    val connForged: StateFlow<Boolean> = _connForged.asStateFlow()
+
+    /** 上一次是否处于「菜单显示」目标态，用于事件驱动的最小跳变 */
+    private var lastMenuShown = false
+
+    /** 真笔键值手动切换后的保护截止时刻；期间看门狗不得覆盖用户的切换结果 */
+    @Volatile
+    private var manualToggleUntil = 0L
+    private const val MANUAL_TOGGLE_GUARD_MS = 5_000L
+
     private var watchdog: Job? = null
 
     /**
@@ -107,7 +119,7 @@ object StylusSimulator {
 
     /** 刷新一次环境快照（供 UI 打开页面时立即展示） */
     fun refreshEnv(context: Context) {
-        _env.value = StylusEnvDetector.detect(context.applicationContext)
+        _env.value = StylusEnvDetector.detect(context.applicationContext, _connForged.value)
     }
 
     fun start(context: Context, mode: Mode, intervalMs: Long = DEFAULT_INTERVAL_MS) {
@@ -132,6 +144,7 @@ object StylusSimulator {
                 old?.join()
                 _mode.value = mode
                 _running.value = true
+                lastMenuShown = false
                 watchdog = scope.launch {
                     // ★ 切换模式前先清理上一模式痕迹。
                     //   切到 C（FORCE_MENU）时【绝不还原 conn】：C 需要 conn≠0 才能顶出菜单，
@@ -187,10 +200,12 @@ object StylusSimulator {
                 Log.w(TAG, "停止清理失败: ${t.message}")
                 _status.value = "已停止（清理异常：${t.message}）"
             } finally {
+                manualToggleUntil = 0L
                 // ★ 只在真正停止时清空「原始 conn」记录，
                 //   这样多次 A↔C 切换期间它始终保存「最初的真实值」，
                 //   不会被某次切回 A 误记成伪值 2（否则停止只会把 conn 还原回 2）。
                 forcedConnOriginal = null
+                _connForged.value = false
             }
         }
     }
@@ -277,7 +292,9 @@ object StylusSimulator {
         //   「最初的真实值」，直到 stop()/resetToOriginal() 才清空，否则切回 A 时会
         //   把伪值 2 记成原始值，导致停止只能还原回 2（用户反馈问题 2）。
         val original = forcedConnOriginal
-        if (original != null) {
+        val envNow = StylusEnvDetector.detect(context, _connForged.value)
+        // ★ 真笔在连且 conn 不是我们伪造的 → 绝不写 conn=0，否则会抹掉系统真笔连接态
+        if (original != null && !envNow.hasRealPen) {
             val current = readGlobalInt(context, K_CONN, -1)
             if (current == 2) {
                 val target = if (original >= 0) original.toString() else "0"
@@ -332,7 +349,9 @@ object StylusSimulator {
                 Log.w(TAG, "恢复原始状态失败: ${t.message}")
                 "恢复失败：${t.message}"
             } finally {
+                manualToggleUntil = 0L
                 forcedConnOriginal = null
+                _connForged.value = false
             }
             _status.value = msg
         }
@@ -349,9 +368,11 @@ object StylusSimulator {
     private suspend fun clearPenSettings(context: Context): Int {
         var n = 0
         for (key in PEN_SETTINGS_KEYS) {
+            // ★ conn 由 performCleanup 精确还原（只还原我们伪造过的），绝不清真笔的 conn=2
+            if (key == K_CONN) continue
             val neutral = when (key) {
                 K_ATTACH, K_ATYPE -> "1"   // 吸附态 → 隐藏菜单
-                else -> "0"                // conn / pstate / 其余元数据 → 断开 / 清零
+                else -> "0"                // pstate / 其余元数据 → 断开 / 清零
             }
             // ★ 用回读校验计数：失败不计入，避免虚假的"清除 10 个"
             if (putGlobalVerified(context, key, neutral)) n++
@@ -370,6 +391,7 @@ object StylusSimulator {
         delay(400)
         var n = 0
         for (key in PEN_SETTINGS_KEYS) {
+            if (key == K_CONN) continue   // 同上：绝不覆写真笔 conn
             val neutral = when (key) {
                 K_ATTACH, K_ATYPE -> "1"
                 else -> "0"
@@ -430,8 +452,14 @@ object StylusSimulator {
     }
 
     private suspend fun tick(context: Context, mode: Mode) {
-        val env = StylusEnvDetector.detect(context)
+        val env = StylusEnvDetector.detect(context, _connForged.value)
         _env.value = env
+
+        // ★ 真笔键值刚手动切换过：保护窗口内不覆盖用户的菜单结果
+        if (System.currentTimeMillis() < manualToggleUntil) {
+            _status.value = "真笔键值切换保护中，看门狗暂不覆盖"
+            return
+        }
 
         // ★ 华为体系：系统原生接管 → 禁用并停止，绝不写任何键
         if (env.system == StylusVendorSystem.HUAWEI) {
@@ -468,10 +496,12 @@ object StylusSimulator {
         if (forcedConnOriginal == null) {
             forcedConnOriginal = readGlobalInt(context, K_CONN, -1)
         }
-        putGlobalVerified(context, K_CONN, "2")
-        putGlobalVerified(context, K_PSTATE, "2")
-        putGlobalVerified(context, K_ATYPE, "1")
-        flipAttach(context, show = true)
+        // 只有原本没有真笔时，我们写的 conn=2 才算「伪造」，才需要在真笔判定中排除
+        _connForged.value = !env.hasRealPen
+        ensureGlobal(context, K_CONN, "2")
+        ensureGlobal(context, K_PSTATE, "2")
+        ensureGlobal(context, K_ATYPE, "1")
+        applyAttachTarget(context, "0")
         _lastWriteTime.value = System.currentTimeMillis()
         _status.value = if (env.hasRealPen) {
             "模拟中（检测到真笔接入，仍保持强制显示）"
@@ -487,29 +517,28 @@ object StylusSimulator {
      * 以及荣耀笔 —— 它们在荣耀机上能连能写，但笔包不一定接管，故由本模式补齐悬浮菜单行为。
      */
     private suspend fun followRealPen(context: Context, env: StylusEnv) {
-        // ★ 判"有没有真笔"只认 BLE 连接（我们没写过的信号），
-        //   不再依赖 honor_bt_pencil_connection_state —— 那正是 A 模式伪造的键，
-        //   用它判定会自污染（假笔状态让"有真笔"永远为真）。
-        val connected = env.bleConnected || env.hasRealPen
-        if (!connected) {
-            putGlobalVerified(context, K_PSTATE, "0")
+        // ★ 单一事实源：env.hasRealPen 由 RealPenResolver 统一计算
+        //   （系统 connection_state 为主、BLE 为辅，且排除我们伪造的 conn）
+        if (!env.hasRealPen) {
+            ensureGlobal(context, K_PSTATE, "0")
             _lastWriteTime.value = System.currentTimeMillis()
             _status.value = "未检测到已连接的手写笔：无悬浮菜单"
             return
         }
-        val label = if (env.bleConnected) env.penModelLabel else (env.modelNumber ?: "手写笔")
+        val label = env.penModelLabel.takeIf { it != "未检测到" } ?: (env.modelNumber ?: "手写笔")
 
         if (env.chargingState == 1) {
             // 磁吸充电 → 真笔写 pstate=4 / attach=1 → 球强制隐藏（设计如此）
-            putGlobalVerified(context, K_PSTATE, "4")
-            putGlobalVerified(context, K_ATYPE, "1")
-            flipAttach(context, show = false)
+            // ★ 只在 attach 与目标不一致时单次写，绝不制造 200ms 反向空窗（闪烁根因）
+            ensureGlobal(context, K_PSTATE, "4")
+            ensureGlobal(context, K_ATYPE, "1")
+            applyAttachTarget(context, "1")
             _status.value = "$label · 磁吸充电：悬浮菜单已隐藏"
         } else {
             // 取下 → 真笔写 pstate=2 / attach=0 → 球显示
-            putGlobalVerified(context, K_PSTATE, "2")
-            putGlobalVerified(context, K_ATYPE, "1")
-            flipAttach(context, show = true)
+            ensureGlobal(context, K_PSTATE, "2")
+            ensureGlobal(context, K_ATYPE, "1")
+            applyAttachTarget(context, "0")
             _status.value = "$label · 已取下：悬浮菜单已显示"
         }
         _lastWriteTime.value = System.currentTimeMillis()
@@ -537,43 +566,102 @@ object StylusSimulator {
         //   故每轮心跳都重复「开闸 → 顶出 → 关闸回真实原值」，对抗 45 秒空闲超时的同时，
         //   保证两次心跳之间 conn≈0（无残留）。有真实笔(conn≥1)时不碰 conn（那是真笔，非伪造）。
         val genuine = forcedConnOriginal ?: env.connectionState
-        val needGate = genuine <= 0   // 无真实笔 → 必须先临时开 conn=2 才能顶出菜单
+        val needGate = genuine <= 0 && !env.hasRealPen   // 无真实笔 → 必须先临时开 conn=2 才能顶出菜单
         if (needGate) {
-            putGlobalVerified(context, K_CONN, "2")   // 1) 开笔状态：打通菜单通道
+            _connForged.value = true
+            ensureGlobal(context, K_CONN, "2")   // 1) 开笔状态：打通菜单通道
         }
         // 2) 把菜单顶出来（仅驱动状态机，不写任何笔身份键）
-        putGlobalVerified(context, K_PSTATE, "2")
-        putGlobalVerified(context, K_ATYPE, "1")
-        flipAttach(context, show = true)
+        ensureGlobal(context, K_PSTATE, "2")
+        ensureGlobal(context, K_ATYPE, "1")
+        // ★ 事件驱动：仅首次进入或系统态被覆盖时才跳变一次；
+        //   稳定态下每轮零写入，不再制造周期性 200ms 反向空窗。
+        if (!lastMenuShown || env.penState != 2 || env.attachState != 0) {
+            bumpMenuOnce(context, show = true)
+        } else {
+            applyAttachTarget(context, "0")
+        }
+        lastMenuShown = true
         // 3) 关笔状态：移除假笔残留（菜单已显示，conn 回 0 仍保持）
         if (needGate) {
-            putGlobalVerified(context, K_CONN, "0")
+            ensureGlobal(context, K_CONN, "0")
+            _connForged.value = false
         }
         _lastWriteTime.value = System.currentTimeMillis()
         val note = if (needGate) "（已临时开/关 conn 顶出菜单，无笔身份残留）" else "（系统已有真实笔，仅驱动菜单）"
         _status.value = "强制显示中：仅驱动菜单状态机，未写任何笔身份键$note"
     }
 
+    /** 值与目标一致时直接跳过，避免每轮无谓启动 Shizuku 进程写同值 */
+    private suspend fun ensureGlobal(context: Context, key: String, value: String): Boolean {
+        if (readGlobalString(context, key) == value) return true
+        return putGlobalVerified(context, key, value)
+    }
+
     /**
-     * attach 键跳变（show=true 制造 1→0；show=false 制造 0→1）。
-     *
-     * ★ ContentObserver 只在**值发生变化**时回调。球被空闲超时收掉后，
-     *   再写同一个值不会有任何反应 —— 必须先写反值，再写目标值。
-     *
-     * ★【真机实测修正 HONOR CGA-W00 / Magic-Pencil 已接管(conn=2)】
-     *   实测：attach 1→0 后球出现（FloatBallWindowView 0→4），**静置 48 秒仍在**，
-     *   即 45 秒空闲超时在"真笔已接管"场景下**并未触发**。
-     *   文档记录的 45 秒超时来自"完全无笔纯伪造"场景。
-     *   ⇒ 仍保留每轮跳变：一是真笔接入时系统会在物理事件瞬间覆盖这些键（最大风险），
-     *     二是纯模拟（无笔、conn 被我们强制造为 2）场景超时是否生效未经实测。
-     *     代价是每个周期有约 200ms 的隐藏间隙（表现为极短闪烁）。
+     * 事件驱动的 attach 收敛：仅当值与目标不同才写一次目标值。
+     * 值的变化本身就会触发 ContentObserver，天然是一次最小跳变，
+     * 不会像旧 flipAttach 那样先写反值制造 200ms 空窗（闪烁根因）。
      */
-    private suspend fun flipAttach(context: Context, show: Boolean) {
+    private suspend fun applyAttachTarget(context: Context, target: String) {
+        if (readGlobalString(context, K_ATTACH) == target) return
+        putGlobalVerified(context, K_ATTACH, target)
+    }
+
+    /**
+     * 显式「顶出菜单」跳变：仅在值已是目标态但窗口可能被系统超时收掉时使用。
+     * 不做周期性重复，避免连真笔时的 200ms 隐藏/显示间隙。
+     */
+    private suspend fun bumpMenuOnce(context: Context, show: Boolean) {
         val target = if (show) "0" else "1"
         val opposite = if (show) "1" else "0"
-        putGlobal(context, K_ATTACH, opposite)
-        delay(200)
-        putGlobal(context, K_ATTACH, target)
+        if (readGlobalString(context, K_ATTACH) == target) {
+            putGlobal(context, K_ATTACH, opposite)
+            delay(120)
+            putGlobal(context, K_ATTACH, target)
+        } else {
+            putGlobalVerified(context, K_ATTACH, target)
+        }
+    }
+
+    /**
+     * 真笔键值触发的悬浮菜单开关（仅真笔连接时才允许）。
+     * 门控复用 [RealPenResolver] 单一事实源，避免 A/C 伪造的 conn 误开门。
+     */
+    fun toggleMenu(context: Context): String {
+        val appCtx = context.applicationContext
+        val env = StylusEnvDetector.detect(appCtx, _connForged.value)
+        if (!env.hasRealPen) return "未连接真笔，已忽略键值切换悬浮菜单"
+        scope.launch {
+            transitionLock.withLock {
+                val now = StylusEnvDetector.detect(appCtx, _connForged.value)
+                if (!now.hasRealPen) return@withLock
+                manualToggleUntil = System.currentTimeMillis() + MANUAL_TOGGLE_GUARD_MS
+                if (now.menuVisible) {
+                    hideMenu(appCtx)
+                    lastMenuShown = false
+                    _status.value = "真笔键值：已关闭悬浮菜单"
+                } else {
+                    ensureGlobal(appCtx, K_PSTATE, "2")
+                    ensureGlobal(appCtx, K_ATYPE, "1")
+                    bumpMenuOnce(appCtx, show = true)
+                    lastMenuShown = true
+                    _status.value = "真笔键值：已唤出悬浮菜单"
+                }
+                _lastWriteTime.value = System.currentTimeMillis()
+            }
+        }
+        return "已触发悬浮菜单切换"
+    }
+
+    /** 供 UI 手动触发一次最小跳变（例如纯伪造场景球被 45 秒超时收掉后） */
+    fun refreshMenu(context: Context) {
+        scope.launch {
+            transitionLock.withLock {
+                bumpMenuOnce(context.applicationContext, show = true)
+                _lastWriteTime.value = System.currentTimeMillis()
+            }
+        }
     }
 
     /**

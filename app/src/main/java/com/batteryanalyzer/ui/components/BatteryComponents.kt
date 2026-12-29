@@ -51,6 +51,15 @@ fun BatteryLineChart(
         animatedProgress.animateTo(1f, animationSpec = tween(1000))
     }
 
+    // ★ Paint 与 SimpleDateFormat 提到 remember，避免绘制期每帧分配
+    val yLabelPaint = remember(colors.textSecondary) {
+        createNativeTextPaint(colors.textSecondary, 22f, android.graphics.Paint.Align.LEFT)
+    }
+    val xLabelPaint = remember(colors.textSecondary) {
+        createNativeTextPaint(colors.textSecondary, 20f, android.graphics.Paint.Align.LEFT)
+    }
+    val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+
     Column(modifier = modifier) {
         Canvas(modifier = Modifier.fillMaxSize().padding(start = 40.dp, end = 8.dp, top = 8.dp, bottom = 24.dp)) {
             val width = size.width
@@ -67,22 +76,13 @@ fun BatteryLineChart(
                 val y = chartTop + (chartBottom - chartTop) * i / 4
                 val label = "${100 - i * 25}%"
                 drawLine(
-                    color = Color.LightGray.copy(alpha = 0.3f),
+                    color = colors.textSecondary.copy(alpha = 0.18f),
                     start = Offset(chartLeft, y),
                     end = Offset(chartRight, y),
                     strokeWidth = 1f
                 )
                 // Y 轴标签
-                drawContext.canvas.nativeCanvas.drawText(
-                    label,
-                    -35f,
-                    y + 4f,
-                    android.graphics.Paint().apply {
-                        textSize = 22f
-                        this.color = android.graphics.Color.GRAY
-                        textAlign = android.graphics.Paint.Align.LEFT
-                    }
-                )
+                drawContext.canvas.nativeCanvas.drawText(label, -35f, y + 4f, yLabelPaint)
             }
 
             // 绘制充电区域
@@ -161,22 +161,12 @@ fun BatteryLineChart(
             }
 
             // X 轴标签
-            val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
             val step = (records.size / 5).coerceAtLeast(1)
             records.forEachIndexed { index, record ->
                 if (index % step == 0 || index == records.lastIndex) {
                     val label = timeFormat.format(Date(record.timestamp))
                     val x = chartLeft + (chartRight - chartLeft) * index / (records.size - 1).coerceAtLeast(1)
-                    drawContext.canvas.nativeCanvas.drawText(
-                        label,
-                        x - 25f,
-                        chartBottom + 20f,
-                        android.graphics.Paint().apply {
-                            textSize = 20f
-                            this.color = android.graphics.Color.GRAY
-                            textAlign = android.graphics.Paint.Align.LEFT
-                        }
-                    )
+                    drawContext.canvas.nativeCanvas.drawText(label, x - 25f, chartBottom + 20f, xLabelPaint)
                 }
             }
         }
@@ -214,7 +204,7 @@ fun BatteryRingChart(
 
             // 背景圆弧
             drawArc(
-                color = Color.LightGray.copy(alpha = 0.2f),
+                color = colors.textSecondary.copy(alpha = 0.2f),
                 startAngle = 135f,
                 sweepAngle = 270f,
                 useCenter = false,

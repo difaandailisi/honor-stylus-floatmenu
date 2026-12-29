@@ -52,6 +52,7 @@ fun DeviceScanScreen(
     // 【修复】直接从 BleManager 订阅扫描状态，消除 UI 本地状态与实际扫描状态不同步的 BUG
     // 之前用 local mutableStateOf(false)，超时后 stopScan() 不会更新它，导致 ON_RESUME 永远无法重扫
     val isScanning by viewModel.bleManager.isScanning.collectAsState()
+    val colors = LocalAppColors.current
     var composedOnce by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -242,11 +243,11 @@ fun DeviceScanScreen(
             if (!bluetoothEnabled) {
                 WarningCard(
                     icon = Icons.Default.BluetoothDisabled,
-                    iconTint = Color(0xFFFF9800),
+                    iconTint = DischargingOrange,
                     title = "蓝牙未开启",
                     message = "扫描蓝牙设备需要开启蓝牙，点击前往设置",
-                    titleColor = Color(0xFFE65100),
-                    msgColor = Color(0xFFFF8F00),
+                    titleColor = if (colors.isDark) DischargingOrangeLight else WarningOrangeDark,
+                    msgColor = DischargingOrange,
                     onClick = {
                         val enableIntent = Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)
                         bluetoothEnableLauncher.launch(enableIntent)
@@ -258,14 +259,14 @@ fun DeviceScanScreen(
             if (!permissionsGranted) {
                 WarningCard(
                     icon = Icons.Default.Security,
-                    iconTint = Color(0xFFE53935),
+                    iconTint = LowBatteryRed,
                     title = "缺少必要权限",
                     message = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
                         "需要授予\"附近设备\"权限才能扫描蓝牙设备，点击授权"
                     else
                         "需要授予\"位置信息\"权限才能扫描蓝牙设备，点击授权",
-                    titleColor = Color(0xFFC62828),
-                    msgColor = Color(0xFFE53935),
+                    titleColor = if (colors.isDark) LowBatteryRed else WarningRedDark,
+                    msgColor = LowBatteryRed,
                     onClick = {
                         permissionLauncher.launch(permissionToRequest)
                     }
@@ -276,11 +277,11 @@ fun DeviceScanScreen(
             if (needLocationService && !locationEnabled) {
                 WarningCard(
                     icon = Icons.Default.LocationOn,
-                    iconTint = Color(0xFFFF9800),
+                    iconTint = DischargingOrange,
                     title = "位置服务未开启",
                     message = "在 Android 11 及以下版本中，BLE 扫描需要开启位置服务(GPS)，点击前往设置",
-                    titleColor = Color(0xFFE65100),
-                    msgColor = Color(0xFFFF8F00),
+                    titleColor = if (colors.isDark) DischargingOrangeLight else WarningOrangeDark,
+                    msgColor = DischargingOrange,
                     onClick = {
                         context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
                     }
@@ -291,7 +292,7 @@ fun DeviceScanScreen(
             if (!isReadyToScan()) {
                 Card(
                     colors = CardDefaults.cardColors(
-                        containerColor = Color(0xFFF5F5F5)
+                        containerColor = colors.card
                     ),
                     modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp)
                 ) {
@@ -368,7 +369,11 @@ fun DeviceScanScreen(
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text("未发现蓝牙设备", color = TextSecondary)
-                        Text("请确保设备处于配对模式", fontSize = 12.sp, color = TextSecondary)
+                        Text(
+                            "请确保设备处于配对模式；若已连接系统蓝牙，" +
+                                "请到系统蓝牙设置解除连接后再扫描",
+                            fontSize = 12.sp, color = TextSecondary
+                        )
                     }
                 }
             } else if (scanResults.isNotEmpty()) {
@@ -391,25 +396,25 @@ fun DeviceScanScreen(
 
                     // 蓝牙耳机/音箱
                     if (audioDevices.isNotEmpty()) {
-                        categoryHeader("🎧 蓝牙耳机 / 音箱", Color(0xFFE91E63))
+                        categoryHeader("🎧 蓝牙耳机 / 音箱", CategoryAudio)
                         categoryDevices(audioDevices, viewModel)
                     }
 
                     // 智能手表/手环
                     if (wearableDevices.isNotEmpty()) {
-                        categoryHeader("⌚ 智能手表 / 手环", Color(0xFF9C27B0))
+                        categoryHeader("⌚ 智能手表 / 手环", CategoryWearable)
                         categoryDevices(wearableDevices, viewModel)
                     }
 
                     // 电脑/平板
                     if (computerDevices.isNotEmpty()) {
-                        categoryHeader("💻 电脑 / 平板", Color(0xFF607D8B))
+                        categoryHeader("💻 电脑 / 平板", CategoryComputer)
                         categoryDevices(computerDevices, viewModel)
                     }
 
                     // 其他 BLE 设备
                     if (otherBleDevices.isNotEmpty()) {
-                        categoryHeader("📡 其他 BLE 设备", Color(0xFF00BCD4))
+                        categoryHeader("📡 其他 BLE 设备", CategoryOtherBle)
                         categoryDevices(otherBleDevices, viewModel)
                     }
 
@@ -437,9 +442,10 @@ private fun WarningCard(
     msgColor: Color,
     onClick: () -> Unit
 ) {
+    val colors = LocalAppColors.current
     val containerColor = when (iconTint) {
-        Color(0xFFE53935) -> Color(0xFFFFEBEE)
-        else -> Color(0xFFFFF3E0)
+        LowBatteryRed -> if (colors.isDark) colors.card else ErrorCardBg
+        else -> if (colors.isDark) colors.card else WarningCardBg
     }
 
     Card(
@@ -470,10 +476,10 @@ fun DeviceCard(result: ScanResult, onClick: () -> Unit, isSaved: Boolean = false
     val colors = LocalAppColors.current
     val (icon, iconTint) = when (result.deviceType) {
         DeviceType.STYLUS -> Icons.Default.Edit to PrimaryBlue
-        DeviceType.AUDIO -> Icons.Default.Headphones to Color(0xFFE91E63)
-        DeviceType.WEARABLE -> Icons.Default.Watch to Color(0xFF9C27B0)
-        DeviceType.COMPUTER -> Icons.Default.Laptop to Color(0xFF607D8B)
-        DeviceType.OTHER_BLE -> Icons.Default.BluetoothConnected to Color(0xFF00BCD4)
+        DeviceType.AUDIO -> Icons.Default.Headphones to CategoryAudio
+        DeviceType.WEARABLE -> Icons.Default.Watch to CategoryWearable
+        DeviceType.COMPUTER -> Icons.Default.Laptop to CategoryComputer
+        DeviceType.OTHER_BLE -> Icons.Default.BluetoothConnected to CategoryOtherBle
         else -> Icons.Default.Bluetooth to colors.textSecondary
     }
     Card(
@@ -491,12 +497,22 @@ fun DeviceCard(result: ScanResult, onClick: () -> Unit, isSaved: Boolean = false
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(text = result.deviceName, fontWeight = FontWeight.Medium,
-                        fontSize = 16.sp, color = colors.textPrimary)
+                        fontSize = 16.sp, color = colors.textPrimary,
+                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f))
+                    if (result.isBonded) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(color = PrimaryBlue.copy(alpha = 0.12f),
+                            shape = MaterialTheme.shapes.extraSmall) {
+                            Text("已配对", color = PrimaryBlue, fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                        }
+                    }
                     if (isSaved) {
                         Spacer(modifier = Modifier.width(8.dp))
                         Surface(color = ChargingGreen.copy(alpha = 0.12f),
                             shape = MaterialTheme.shapes.extraSmall) {
-                            Text("已保存", color = ChargingGreen, fontSize = 10.sp,
+                            Text("已保存", color = ChargingGreen, fontSize = 11.sp,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                         }
                     }
@@ -505,7 +521,12 @@ fun DeviceCard(result: ScanResult, onClick: () -> Unit, isSaved: Boolean = false
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.SignalCellularAlt, contentDescription = null,
                         modifier = Modifier.size(12.dp), tint = colors.textSecondary)
-                    Text(text = " RSSI: ${result.rssi} dBm", fontSize = 11.sp, color = colors.textSecondary)
+                    Text(
+                        text = if (result.isBonded && result.rssi == -1 && result.scanRecord == null)
+                            " 系统已配对 · 已连接时停止广播，可直接点击连接"
+                        else " RSSI: ${result.rssi} dBm",
+                        fontSize = 11.sp, color = colors.textSecondary
+                    )
                 }
             }
             Button(

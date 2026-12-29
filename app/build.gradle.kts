@@ -13,8 +13,8 @@ android {
         applicationId = "com.batteryanalyzer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "2.5.1"
+        versionCode = 10
+        versionName = "3.0"
     }
 
     signingConfigs {
@@ -83,7 +83,9 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.compose.material:material-icons-core")
+    // 仅包含项目实际使用的 43 个 Material 图标，替代 35.7MB 的 material-icons-extended
+    implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.jar"))))
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")

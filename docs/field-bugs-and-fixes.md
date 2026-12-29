@@ -1,0 +1,219 @@
+# 实战 Bug 与修复档案（HONOR CGA-W00 / MagicOS）
+
+> 适用范围：HandwritingPenBattery v3.0（`versionCode=10`）及后续版本。
+> 记录来源：真机使用过程中的故障复现、ADB 只读转储、`getevent -t` 实测日志、架构守卫与纯 JVM 单测。
+> 标注约定：**【实测】** 真机日志/转储可直接证明；**【推断】** 由多层证据交叉得出；**【未证实】** 仍待真机进一步验证。
+> 文档索引见 [`README.md`](./README.md)；配套键值与输入栈文档见 [`honor-keycodes-complete.md`](./honor-keycodes-complete.md)、[`honor-magnetic-keyboard-adb-inventory.md`](./honor-magnetic-keyboard-adb-inventory.md)、[`honor-magnetic-keyboard-right-click.md`](./honor-magnetic-keyboard-right-click.md)。
+
+---
+
+## 1. 总览：从「现象」倒推「根因」
+
+按 Shift Left 原则，每条修复都不止改当前代码，而是把同一类错误的拦截点前移到**架构/类型约束 → 单测与静态守卫 → AGENTS.md 不变量**三层。
+
+| 编号 | 用户可见现象 | 根因层 | 修复入口 | 防回退守卫 |
+|---|---|---|---|---|
+| B01 | 真笔键值开关提示启动失败 `PROCESSHASNTEXITED` | Shizuku 远程 Process 状态 API | `keymap/ShizukuProcessRunner.kt`、`EvdevStream.kt` | ARCH-18 / ARCH-23 |
+| B02 | `getevent` 报 `Usage: ...` 立刻退出 | 本机 `getevent` 只接受单个 `[device]` 参数 | `EvdevStream.start()` 固定 `arrayOf("getevent", "-t")` | ARCH-18 |
+| B03 | 连续按键被吞 / 打 J 出现 `JJJJJJJJJ` / 全局卡顿 | 全局防抖 + 热路径同步 IO + 线程所有权混乱 | `KeyDebounce.kt`、`KeyMappingLogger.kt`、`KeyMappingManager.kt` | ARCH-19 / ARCH-20 / ARCH-22 |
+| B04 | 745 有时能弹软键盘、有时关不掉 | `AccessibilityService` 无 WindowToken，`toggleSoftInput` 既 no-op 又反向切换 | `SoftKeyboardToggle.kt`、`SoftKeyboardHelper.toggleFromAccessibility` | ARCH-32 |
+| B05 | 745 完全无响应 | 无障碍服务被系统/其他工具从 `enabled_accessibility_services` 中移除 | 文档排查清单 + UI 授权状态提示 | §3 固定排查顺序 |
+| B06 | 760 按一次唤不出软键盘 | `KEYCODE_HONOR_SEARCH` 在 InputDispatcher 层被 MagicOS 消费，无障碍收到 0 次 | 明确不可用边界，改用 745 或 evdev 层替换 | `docs/rules/keymap-namespaces.md` |
+| B07 | 自学习检测不到荣耀键盘特殊键 | `honor_keymapd` 持有 `EVIOCGRAB(1)`，内核不再给 `getevent` 分发事件 | 学习/监听前 `releaseEvdevDaemonIfRunning()` 并轮询确认释放 | ARCH-18 |
+| B08 | 真笔手势开关点一下就自动弹回关闭 | Compose 受控 `Switch` 的 `_active` 在后台线程才置位 | `StylusKeyWatch.start()` 调用线程同步置位 | ARCH-15 |
+| B09 | 长按 755 根本触发不了 | 笔身唯一键码 evdev 240 / Android 755 是瞬时键，无持续按住信号 | 删除 LONG，仅保留 DOUBLE / SINGLE | ARCH-25 |
+| B10 | 误把 331 当笔身单击/长按键源 | 12,936 行日志中 `BTN_STYLUS=331` 出现 0 次 | 统一 `EVDEV_STYLUS_DOUBLE_CLICK=240` + `RealPenResolver` 门控 | ARCH-25 |
+| B11 | 悬浮窗在应用内显示不完整、无法移动 | `WRAP_CONTENT` 宽度被软键盘压缩；关闭误挂在子 View | 固定 `CARD_WIDTH_DP=116f` + `ellipsize`，统一 `handleTouch` | ARCH-09 / ARCH-28 |
+| B12 | 悬浮窗显示「手写笔 3」而不是「Pencil 3」 | 品牌脱敏函数过度剥离了产品系列名 | `DeviceDisplayNames.compact` 仅剥离 HONOR/HUAWEI/Magic/M，保留 Pencil 与代数 | ARCH-28 |
+| B13 | 桌面小组件不显示手写笔电量 | 无电量读数的 `INPUT_DEVICE` 占满卡片行数 | `WidgetDeviceSelector.pickMulti/resolveSingle` 过滤无电量设备 | ARCH-33 |
+| B14 | 映射规则卡片出现黑色粗阴影框 | 部分荣耀平板把 `3.dp` elevation 渲染成粗灰框 | 卡片 `elevation = 0.dp`，编辑态改 1.dp 主题色细边框 | ARCH-27 |
+| B15 | 手写笔状态只会显示「充电中 / 非充电」 | 二元判定丢失使用态 | `StylusUsageStateTracker` 四态（充电优先、菜单可见=使用中、45s 宽限） | ARCH-29 |
+| B16 | 卸载 App 后已配置好的规则全部消失 | Android 10+ 卸载清空私有目录，未声明脆弱数据保留 | `android:hasFragileUserData="true"` + 单一全量备份（schema v9） | ARCH-06 / ARCH-07 |
+| B17 | 扫描不到已连接系统蓝牙的手写笔 | 已配对设备停止广播，`startScan` 看不到 | `addBondedDevices()` 合并 `getBondedDevices()` 并标「已配对」 | ARCH-30 |
+| B18 | 平板严重发热 | **非本 App**：V+ 串流与合成占主因 | 只读诊断留档，不修改无关系统配置 | §6 诊断数据 |
+
+---
+
+## 2. 底层输入与 Shizuku 链路
+
+### B01 / B02：`PROCESSHASNTEXITED` 与 `getevent Usage`
+
+**现象**：打开「真笔键值开关悬浮菜单」或自学习时提示 `PROCESSHASNTEXITED`；修复后又出现 `Usage: getevent ...` 且监听立即退出。【实测】
+
+**根因（两层叠加）**：
+
+1. Shizuku `newProcess()` 返回的是远程 `Process` 包装，调用 `isAlive()` / `exitValue()` / `waitFor()` 会把服务端尚未退出当作异常 `process hasn't exited` 抛给客户端——**即使 `getevent` 正在正常运行**。
+2. 本机 `getevent` 只接受单个可选 `[device]` 参数；旧代码向 `newProcess` 传入多个 `/dev/input/eventX` 时直接打印 Usage 后退出。【实测】
+
+**修复**：
+
+```kotlin
+// keymap/ShizukuProcessRunner.kt —— 瞬时命令唯一入口，以 stdout/stderr EOF 判定结束
+fun run(method: Method, command: Array<String>): Result {
+    val process = method.invoke(null, command, null, null) as? Process
+    return try {
+        val out = process.inputStream.bufferedReader().use { it.readText() }
+        val err = process.errorStream.bufferedReader().use { it.readText() }
+        Result(out, err, true)
+    } finally { EvdevStream.destroyQuietly(process) }
+}
+```
+
+`EvdevStream.start()` 固定使用 `arrayOf("getevent", "-t")`，不传设备列表，不查询任何进程状态 API，以 `stdout.readLine()` 读到 EOF 作为进程退出的唯一事实源，并并发消费 stderr、给 400ms 启动宽限；失败时把原始 stderr 透传到 UI。
+
+**防回退**：`ARCH-18`、`ARCH-23` 禁止整个 `keymap` 包（含本地 `Runtime.exec` / `ProcessBuilder`）出现 `isAlive()` / `exitValue()` / `waitFor()`；`ShizukuProcessRunnerTest`、`EvdevStreamTest` 覆盖。
+
+### B03：按键被吞、重复按键、卡死
+
+**现象**：连续按不同映射键时后一个被吞；打 `J` 出现 `JJJJJJJJJ`；长时分析按钮无反应；全局卡顿。【实测】
+
+**根因**：三条独立缺陷叠加——
+
+- 全局 300ms 防抖时间戳不区分源键，把不同键的连续按下当重复键吞掉；
+- 按键热路径存在同步磁盘 IO 与每键新建线程，阻塞输入回调；
+- 旧 `getevent` 监听线程退出时无条件写回 `_geteventActive=false`，可能拉回新线程的激活态。
+
+**修复**：`KeyDebounce.shouldDebounce(sourceKey)` 按源键维度隔离；`KeyMappingLogger.writeLog` 仅内存入队，单后台线程每 200ms 批量落盘、5MB 轮转、写失败回填队首；`KeyMappingManager` 复用单一 `injectionExecutor` 与 `dbScope`；监听线程退出时校验 `geteventMonitorThread === Thread.currentThread()` 才写回状态。**745 软键盘动作跳过 300ms 通用防抖**，否则第二次按键会被吞。
+
+**防回退**：`ARCH-19`、`ARCH-20`、`ARCH-22` + `KeyDebounceTest`、`EvdevStreamTest`。
+
+### B07：自学习检测不到按键
+
+**现象**：点击「自学习」后按任何荣耀特殊键都没有反应。【实测】
+
+**根因**：`honor_keymapd` 若持有 `EVIOCGRAB(1)`，内核不再向 `getevent` 分发事件，`readLine()` 立刻结束。【实测】
+
+**修复**：启动前调用 `KeyMappingManager.releaseEvdevDaemonIfRunning()` 发 SIGTERM，并**轮询等待进程真正消失**确认 grab 已松开，再启动 `getevent -t`。
+
+---
+
+## 3. 745 → 软键盘：为什么「有时能、有时不能」
+
+### B04：状态判定与调用方式的根本错误
+
+**现象**：745 按一次有时弹软键盘、有时没反应；弹出后再按一次关不掉。【实测】
+
+**根因**：`AccessibilityService` 不是 Activity，没有 `ServedView` / `WindowToken`；Android S+ 的 `InputMethodManager.toggleSoftInput()` 要求调用方为当前 IME 焦点，因此在无障碍上下文里**既可能是 no-op，也可能在 IME 已显示时反向关闭**。再加上软键盘窗口异步出现/消失，按键后 200~400ms 内回读 `windows` 仍可能看到旧状态，连按两次会连续发两次 SHOW。
+
+**修复（v3.0 契约）**：
+
+1. 事实源：`AccessibilityService.windows` 中的 `AccessibilityWindowInfo.TYPE_INPUT_METHOD` 窗口（配置 `flagRetrieveInteractiveWindows`），窗口列表不可用时回退 2s TTL 本地缓存；
+2. `SoftKeyboardToggle.decide(imeWindowVisible, nowMs)` 纯 JVM 收敛，350ms settle 窗口内上一次意图尚未在窗口树生效时忽略重复按键；
+3. **SHOW**：`setShowMode(SHOW_MODE_IGNORE_HARD_KEYBOARD)` + `refocusEditableNode(service)`（失焦→重聚焦当前可编辑节点，由目标 App 自己的 `ImeFocusController` 发起 IME 显示），150ms 后复查补设 showMode；**绝不调用 `toggleSoftInput()`**；
+4. **HIDE**：`setShowMode(SHOW_MODE_HIDDEN)`，400ms 后恢复 `SHOW_MODE_AUTO`，避免挡住用户主动点输入框。
+
+### B05：服务开关本身也是状态的一部分
+
+真机采集时一度发现 `settings get secure enabled_accessibility_services` 只剩荣耀全局写与 V+ 的服务，**本 App 的 `KeyMappingService` 不在列表里**。此时 `onKeyEvent()` 根本不会被调用，任何代码层修复都无从触发。【实测】
+
+**745 固定排查顺序**（缺一不可）：
+
+```bash
+# ① 本App无障碍服务是否启用
+adb shell settings get secure enabled_accessibility_services
+adb shell dumpsys accessibility | grep -i -A3 batteryanalyzer
+
+# ② 有实体键盘时允许软键盘
+adb shell settings get secure show_ime_with_hard_keyboard
+
+# ③ 前台窗口是否是可编辑节点（V+ 串流 SurfaceView 不属于本链路）
+adb shell dumpsys input_method | grep -E 'mShowInputRequested|mInputShown|mShowForced'
+```
+
+### B06：760 为什么永远做不到
+
+实测 `onKeyEvent` 统计：745 收到 100 次，**760 收到 0 次**。`KEYCODE_HONOR_SEARCH`（evdev 608 / HID `000c02c7`）在 MagicOS `InputDispatcher` 层被消费，无障碍既收不到也无法拦截。因此把 760 设为「源键 → 弹出软键盘」原理上就走不通；若坚持用 760 触发，只能在 evdev 层把 608 改写成可达无障碍的标准键（如 `84 KEYCODE_SEARCH`）。
+
+> 与 V+ 串流本地输入法的区别：V+ 的 `SurfaceView` 无 Android `InputConnection`，走的是 `Game.toggleKeyboard()` → `StreamView.setTextInputEnabled(true)` → `RemoteImeController.kt`，与本项目的系统 IME 弹出是两条链路。
+
+---
+
+## 4. 真笔手势与悬浮菜单
+
+### B08 / B09 / B10：开关回弹、长按伪功能与错误键源
+
+**B08**：受控 Compose `Switch` 的 `_active` 在后台线程置位，点击瞬间 `checked` 仍是 `false`，UI 立刻弹回；同时 `enabled = isHonor && env.shizukuGranted` 让未授权时开关变灰且没有任何失败原因。→ `start()` 在调用线程同步置位；`enabled = isHonor`，启动失败经 `StylusKeyWatch.lastError` 固定展示原因。【实测】
+
+**B09 / B10**：本机 12,936 行 `getevent -l` 日志中**从未出现 `BTN_STYLUS=331`**，笔身唯一物理键码是 `HONOR Magic-Pencil 3 Keyboard` 的 `KEY_UNKNOWN`（evdev 240），经 `Vendor_09c6_Product_0506.kl` 的 `key 240 STYLUS_DOUBLE_CLICK` 映射为 Android 755。755 是系统识别双击后发出的**瞬时键**，不存在持续按住的长按信号。→ 彻底删除 LONG 选项；历史持久化 `stylus_menu_gesture=2` 由 `StylusTriggerGesture.fromId()` 回退默认双击；双击/单击统一由 `stylus/StylusGesture.kt` 的 `StylusGestureDetector` 在时间窗口上聚合（双击间隔 500ms、单击确认 550ms、异常长按上限 700ms、按手势 800ms 防抖）。【实测】
+
+**菜单状态机**：真笔判定以系统 `honor_bt_pencil_connection_state >= 1` 为主、BLE 为辅，排除 A/C 模式伪造的 `conn=2`；`StylusSimulator` 是 `key_pencil_attach_state` / `attach_type` / `conn` 的唯一所有权人；手动切换后 5s 内看门狗不覆盖用户结果；禁止周期性盲目 `flipAttach` 制造 200ms 空窗闪烁。
+
+---
+
+## 5. UI、悬浮窗与桌面小组件
+
+### B11 / B12：悬浮窗截断、交互与显示名
+
+- **应用内截断**：`TYPE_APPLICATION_OVERLAY` 用 `WRAP_CONTENT` 宽度时，软键盘弹出导致测量被压窄，设备名硬裁切。→ 固定 `CARD_WIDTH_DP=116f` 并给 TextView 配 `ellipsize=END`，状态字号下限 11.sp。【实测】
+- **交互契约**：正确模型是「**长按关闭（900ms 零位移）、轻触即移动（2dp 阈值）**」，统一在 `FloatingBatteryService.handleTouch` 处理；曾把关闭挂在子 View 的 `OnLongClickListener` 上被父容器吞掉。拖动坐标同帧合并、每帧最多一次 `updateViewLayout`，窗口完整保留在屏幕内。【实测】
+- **品牌脱敏**：用户纠正「不要显示『手写笔 3』，要显示『Pencil 3』」。`DeviceDisplayNames.compact` 仅剥离 HONOR / HUAWEI / Magic / M 品牌词，**保留 Pencil 系列名与代数**；数据库与 BLE 原始名保持不变。【实测】
+
+### B13 / B14 / B15：小组件、卡片阴影与使用状态
+
+- **桌面卡片不显示手写笔电量**：无 `battery_records` 的 `INPUT_DEVICE`（键盘/鼠标）占满有限行数，把 BLE 手写笔挤出可见区域。→ `WidgetDeviceSelector.pickMulti/resolveSingle` 过滤无电量读数设备，优先显示有电量的 BLE 手写笔，设备名同源走 `DeviceDisplayNames.shortName`。【实测】
+- **映射卡片黑框阴影**：部分荣耀平板把 `3.dp` elevation 渲染成粗灰框。→ 卡片 `elevation = 0.dp`，编辑态改用 1.dp 主题色细边框；卡片用 `key(mapping.id)` 稳定重组。【实测】
+- **手写笔状态**：`StylusUsageStateTracker` 四态判定（充电优先；悬浮菜单可见=使用中；菜单消失超 45s 宽限=待机中；模拟运行不采信伪造菜单），不再退化为 `isCharging` 二元判定。【实测】
+
+### 首次引导与设置页精简
+
+首次打开显示 4 页引导，讲清「无障碍服务 + Shizuku 授权」双层保护与控制中心「键值映射」总开关，由 DataStore `onboardingCompleted` 一次性门控，设置页可手动重看；设置页移除功能介绍、更新日志与分享应用模块，保留桌面小组件说明、授权、备份、软键盘、保活、关于与「重新查看新手引导」。【实测】
+
+---
+
+## 6. 性能、卡顿与发热排查
+
+**按键热路径**：`KeyMappingLogger` 200ms 批量异步落盘 + 5MB 轮转，写失败回填队首；Shizuku/Shell 注入复用单一 `injectionExecutor`，DB 写复用单一 `dbScope`；按键热路径零同步 IO、零每键新建线程。
+
+**平板发热结论（只读诊断）**：【实测】
+
+| 指标 | 观测值 | 判读 |
+|---|---|---|
+| `com.limelight.qiin`（V+ 串流）CPU | 47% | 主因：串流与硬解 |
+| `surfaceflinger` CPU | 31% | 主因：合成负载 |
+| `com.batteryanalyzer`（本 App）CPU | 0.6% | 可忽略 |
+| Wake Locks | size = 0 | 无长期持锁 |
+| 常驻 alarm / getevent | 无 | 无常驻唤醒源 |
+| 最高传感器温度 | `cpu-1-2-1` 86°C | 与串流/合成负载一致 |
+
+结论：发热并非本 App 导致，不应为此改动本 App 保活策略或去关闭系统服务。
+
+---
+
+## 7. 持久化、扫描与版本
+
+- **卸载丢配置**：Android 10+ 卸载默认静默清空私有目录，`AndroidManifest.xml` 必须声明 `android:hasFragileUserData="true"`；全量备份覆盖键值映射、偏好设置、手写笔设备、电量记录，带 schema 版本号，导入时校验版本与完整性，损坏文件不得覆盖现有配置。对应 `docs/rules/config-persistence.md`。
+- **扫不到已连接蓝牙手写笔**：已配对外设会停止广播，`BleManager.startScan` 必须调用 `addBondedDevices()` 合并 `getBondedDevices()`，以 `isBonded` 标记并优先排序，UI 显示「已配对」及直连入口。
+- **版本号同步**：`app/build.gradle.kts` 的 `versionName="3.0"`（`versionCode=10`）与设置页关于版本文本必须同步修改。
+
+---
+
+## 8. 工程与构建环境坑
+
+| 坑 | 正确做法 |
+|---|---|
+| Git Bash 下 `./gradlew` 报 `xargs: environment is too large for exec` | Windows 唯一构建入口：`gradlew.bat -p <项目根>`，不要精简环境变量规避 |
+| 全量 `:app:testDebugUnitTest` 因 4 个 Robolectric 测试挂起 | 日常只跑纯 JVM 单测（见 `AGENTS.md` 不变量 13）；中断后先清残留 `java` test worker 进程树再重跑 |
+| `StateFlow.distinctUntilChanged()` 编译报错 | 移除已废弃调用 |
+| `remember` 放错父 composable / `LazyColumn` 脚本括号错位 | 状态 remember 移入使用它的 composable；映射列表回退 `Column` + `key(mapping.id)` |
+
+---
+
+## 9. 防回退机制（Shift Left）
+
+本研究把踩过的坑前置为三层可重复验证的护栏：
+
+1. **架构/类型约束**：`KeyRef(space, code)` 隔离 `AndroidKeyCode` / `EvdevCode` / `HidUsage`；`StylusGestureDetector`、`SoftKeyboardToggle`、`WidgetDeviceSelector`、`StylusUsageStateTracker` 均为纯 JVM 状态机，不依赖 Android 运行时。
+2. **静态守卫与单测**：`python scripts/check-architecture.py` 共 36 项 blocking 检查（含 `ARCH-34` 文档一致性守卫），纯 JVM 单测 46 项全绿；`ARCH-00` 守卫自测防止规则退化成假阴性。
+3. **项目宪法**：`AGENTS.md` 不变量 1–28 固化单一真相源、线程所有权、键码语义与**调研范围边界**（拉取/反编译第三方 APK 必须先获明确授权），`docs/rules/` 四份专题规则按需核对。
+
+---
+
+## 10. 开源与合规边界
+
+本目录随项目以 **MIT License** 开源，仅包含：
+
+- 真机只读 ADB 查询（`dumpsys input`、`getevent -il`、`settings list`、`cat /system/usr/...`）得到的能力位、配置与运行态参数；
+- `getevent -t` 原始按键流实测得到的键码与时序结论；
+- 对 AOSP 公开文档与荣耀官方支持文档的引用与对照。
+
+**不包含**：第三方 APK 反编译产物、设备序列号 / IMEI / MAC / 蓝牙配对码 / 个人网络地址、作者本机绝对路径与原始大体积转储日志。745 排查命令见 §3，完整输入栈采集命令见 [`honor-magnetic-keyboard-adb-inventory.md`](./honor-magnetic-keyboard-adb-inventory.md) §8 与 [`honor-keycodes-complete.md`](./honor-keycodes-complete.md) §7，可在同类设备上独立复现。

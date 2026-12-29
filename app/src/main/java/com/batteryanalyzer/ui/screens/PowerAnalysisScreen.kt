@@ -204,7 +204,7 @@ fun PowerAnalysisScreen(
                         FilterChip(
                             selected = powerWindowMs == tw.ms,
                             onClick = { viewModel.setPowerWindow(tw.ms) },
-                            label = { Text(tw.label, fontSize = 10.sp) },
+                            label = { Text(tw.label, fontSize = 11.sp) },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -219,7 +219,7 @@ fun PowerAnalysisScreen(
                         FilterChip(
                             selected = powerWindowMs == tw.ms,
                             onClick = { viewModel.setPowerWindow(tw.ms) },
-                            label = { Text(tw.label, fontSize = 10.sp) },
+                            label = { Text(tw.label, fontSize = 11.sp) },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -335,7 +335,7 @@ fun PowerAnalysisScreen(
                                 TimeDimension.MONTHS -> "• 按月聚合月均电量，观察季节性变化规律"
                                 TimeDimension.YEARS -> "• 按年聚合年均电量，反映长期电池衰减趋势"
                             },
-                            fontSize = 10.sp,
+                            fontSize = 11.sp,
                             color = colors.textSecondary,
                             lineHeight = 14.sp
                         )
@@ -671,7 +671,7 @@ private fun PowerComparisonCard(analysis: ShortTermPowerAnalysis) {
                             if (analysis.maxChargeRateLevel > 0) {
                                 Text(
                                     "@${analysis.maxChargeRateLevel}%",
-                                    fontSize = 10.sp,
+                                    fontSize = 11.sp,
                                     color = colors.textSecondary
                                 )
                             }
@@ -729,7 +729,7 @@ private fun PowerComparisonCard(analysis: ShortTermPowerAnalysis) {
                             if (analysis.maxDischargeRateLevel > 0) {
                                 Text(
                                     "@${analysis.maxDischargeRateLevel}%",
-                                    fontSize = 10.sp,
+                                    fontSize = 11.sp,
                                     color = colors.textSecondary
                                 )
                             }
@@ -756,7 +756,7 @@ private fun PowerComparisonCard(analysis: ShortTermPowerAnalysis) {
                     val netPrefix = if (analysis.netChangePercent > 0) "+" else ""
 
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("净变化", fontSize = 10.sp, color = colors.textSecondary)
+                        Text("净变化", fontSize = 11.sp, color = colors.textSecondary)
                         Text(
                             "$netPrefix${analysis.netChangePercent}%",
                             fontWeight = FontWeight.Bold,
@@ -765,7 +765,7 @@ private fun PowerComparisonCard(analysis: ShortTermPowerAnalysis) {
                         )
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("净电量", fontSize = 10.sp, color = colors.textSecondary)
+                        Text("净电量", fontSize = 11.sp, color = colors.textSecondary)
                         Text(
                             "${String.format("%.1f", analysis.netChangeMah)} mAh",
                             fontWeight = FontWeight.Bold,
@@ -774,7 +774,7 @@ private fun PowerComparisonCard(analysis: ShortTermPowerAnalysis) {
                         )
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("数据记录", fontSize = 10.sp, color = colors.textSecondary)
+                        Text("数据记录", fontSize = 11.sp, color = colors.textSecondary)
                         Text(
                             "${analysis.totalRecords} 条",
                             fontWeight = FontWeight.Bold,
@@ -932,12 +932,12 @@ private fun PowerChangeRow(change: PowerChange, capacityMah: Int) {
                 )
                 Text(
                     "mAh/h",
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                     color = colors.textSecondary
                 )
                 Text(
                     String.format("%.0f秒", change.durationSeconds),
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                     color = colors.textSecondary
                 )
             }

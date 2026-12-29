@@ -84,12 +84,33 @@ HandwritingPenBattery/
 │   ├── tile/                        # 快捷设置磁贴
 │   └── crash/                       # 退出原因记录与崩溃监控
 ├── app/schemas/                     # Room 数据库 schema 导出
+├── docs/                            # 开源研究文档与防回退规则（见下）
+│   ├── README.md                    # 文档索引、证据来源与复现方法
+│   ├── field-bugs-and-fixes.md      # 实战 Bug 与修复档案（v3.0）
+│   ├── honor-keycodes-complete.md   # 荣耀全量键值表与输入链路
+│   ├── honor-magnetic-keyboard-right-click.md      # 磁吸键盘右键机制
+│   ├── honor-magnetic-keyboard-adb-inventory.md    # ADB 全量硬件/手势/隐藏功能清单
+│   └── rules/                       # 键码命名空间 / 状态机 / 持久化 / UI 体积规则
+├── scripts/check-architecture.py    # 静态架构守卫（36 项 blocking 检查）
+├── AGENTS.md                        # 单一事实源与不可变设计不变量
 ├── 代码逆向/                         # 荣耀手写笔悬浮菜单的静态分析与实测记录
 │   ├── README.md                    # 目录导航
 │   └── AI-CONTEXT.md                # 给 AI 读的结构化事实表（状态机 / 键值 / 陷阱清单）
 ├── gradle/wrapper/                  # Gradle wrapper（已内置）
 └── build.gradle.kts, settings.gradle.kts
 ```
+
+## 📚 开源研究文档
+
+真机（HONOR CGA-W00 / MagicOS）实测的输入栈研究、完整荣耀键值表、磁吸键盘右键与 ADB 全量功能清单，以及 v3.0 使用过程中发现的实战 Bug 档案，全部以 MIT License 开放：
+
+- [研究文档索引与复现方法](docs/README.md)
+- [实战 Bug 与修复档案](docs/field-bugs-and-fixes.md) — 18 类故障的「现象 → 根因 → 修复 → 防回退守卫」
+- [荣耀键值全表与软键盘链路](docs/honor-keycodes-complete.md)
+- [磁吸键盘右键机制](docs/honor-magnetic-keyboard-right-click.md)
+- [ADB 全量功能清单（触摸板 / 未启用 / 隐藏功能）](docs/honor-magnetic-keyboard-adb-inventory.md)
+
+这些文档由 `scripts/check-architecture.py` 的 `ARCH-34` 守卫检查，防止代码修复后文档仍停留在旧结论。
 
 ## 构建要求
 

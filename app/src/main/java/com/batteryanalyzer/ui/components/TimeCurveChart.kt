@@ -60,6 +60,15 @@ fun TimeCurveChart(
     var tooltipPoint by remember { mutableStateOf<CurvePoint?>(null) }
     var tooltipPos by remember { mutableStateOf(Offset.Zero) }
 
+    // ★ Paint 提到 remember，避免每帧在 Canvas draw 阶段分配对象
+    val yAxisPaint = remember(colors.textSecondary) {
+        createNativeTextPaint(colors.textSecondary.copy(alpha = 0.55f), 22f, android.graphics.Paint.Align.RIGHT)
+    }
+    val xAxisTextSize = if (dimension == TimeDimension.MINUTES) 18f else 20f
+    val xAxisPaint = remember(colors.textSecondary, xAxisTextSize) {
+        createNativeTextPaint(colors.textSecondary.copy(alpha = 0.5f), xAxisTextSize, android.graphics.Paint.Align.CENTER)
+    }
+
     Column(modifier = modifier) {
         // 图表标题和数据摘要
         if (points.isNotEmpty()) {
@@ -140,17 +149,7 @@ fun TimeCurveChart(
                             label,
                             leftPadding - 6f,
                             y + 5f,
-                            android.graphics.Paint().apply {
-                                textSize = 22f
-                                color = android.graphics.Color.argb(
-                                    140,
-                                    if (colors.isDark) 200 else 100,
-                                    if (colors.isDark) 200 else 100,
-                                    if (colors.isDark) 200 else 100
-                                )
-                                textAlign = android.graphics.Paint.Align.RIGHT
-                                isAntiAlias = true
-                            }
+                            yAxisPaint
                         )
                     }
 
@@ -297,17 +296,7 @@ fun TimeCurveChart(
                                     line,
                                     offset.x.coerceIn(leftPadding, width - rightPadding - 30f),
                                     topPadding + chartHeight + 16f + lineIdx * 13f,
-                                    android.graphics.Paint().apply {
-                                        textSize = if (dimension == TimeDimension.MINUTES) 18f else 20f
-                                        color = android.graphics.Color.argb(
-                                            130,
-                                            if (colors.isDark) 200 else 100,
-                                            if (colors.isDark) 200 else 100,
-                                            if (colors.isDark) 200 else 100
-                                        )
-                                        textAlign = android.graphics.Paint.Align.CENTER
-                                        isAntiAlias = true
-                                    }
+                                    xAxisPaint
                                 )
                             }
                         }

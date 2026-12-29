@@ -5,6 +5,7 @@ import android.os.Build
 import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
+import com.batteryanalyzer.model.DeviceKeyMapping
 
 /**
  * 键值映射无障碍服务 v6.4
@@ -14,8 +15,8 @@ import android.view.accessibility.AccessibilityEvent
  * 2. 映射模式 — 遍历当前设备所有已启用映射，匹配源键值后注入对应目标键值
  *
  * v6.0: 支持一设备多条映射规则，通过 [KeyMappingManager.getEnabledMappings] 遍历匹配。
- * v6.4: scanCode 兜底匹配 — 用户手动输入 Linux 键值(如760)时，系统会按 keyCode 精确匹配
- *       失败后自动用 scanCode 兜底匹配，解决 Linux/Android 键值翻译不一致问题。
+ * v6.12: 键值命名空间隔离 — 源键经由 [KeyMappingManager.matchesSourceKey] 按 Android KeyEvent /
+ *        Linux evdev 空间显式匹配，不再用裸 scanCode 兜底，避免 745–763 等 OEM 键码失效或误命中。
  *
  * 用户必须在「设置 → 无障碍」中手动开启此服务。
  */
@@ -81,10 +82,10 @@ class KeyMappingService : AccessibilityService() {
             return true
         }
 
-        // ====== 模式 2: 映射模式 v6.5 — 多映射遍历匹配 ======
-        // v6.4: 源键匹配策略 — 先精确匹配 Android keyCode，再兜底匹配 Linux scanCode
-        //       用户手动输入 Linux 键值(如760)时，物理按键会被 .kl 翻译为 Android 键值(如131=F1)
-        //       scanCode 兜底可以匹配到用户手动输入的 Linux 键值
+        // ====== 模式 2: 映射模式 — 命名空间安全匹配 ======
+        // 关键修复: 不再用裸 `keyCode == code || scanCode == code` 比较，
+        // 避免 Android KeyEvent 760 与 Linux evdev 760 数值巧合误命中，
+        // 并让荣耀 OEM 键码（745–763）按 Android KeyEvent 空间正确匹配。
         val enabledMappings = KeyMappingManager.getEnabledMappings()
         if (enabledMappings.isEmpty()) {
             // v6.5: 日志文件 — 无活跃映射规则
@@ -102,12 +103,11 @@ class KeyMappingService : AccessibilityService() {
             val code = mapping.sourceKeyCode
             if (code <= 0) continue
 
-            // v6.4: 两层匹配 — keyCode 精确匹配 或 scanCode 兜底匹配
-            val matched = keyCode == code || (scanCode > 0 && scanCode == code)
+            val matched = KeyMappingManager.matchesSourceKey(code, keyCode, scanCode)
 
             if (matched) {
                 anyMatched = true
-                val matchType = if (keyCode == code) "keyCode精确匹配" else "scanCode兜底匹配"
+                val matchType = if (keyCode == code) "keyCode精确匹配" else "跨命名空间映射匹配"
                 Log.d(TAG, "映射命中($matchType): keyCode=$keyCode, scanCode=$scanCode → target=${mapping.targetKeyCode} (mappingId=${mapping.id})")
 
                 // v6.5: 日志文件 — 映射命中
@@ -122,8 +122,21 @@ class KeyMappingService : AccessibilityService() {
                     activeMappingCount = enabledMappings.size,
                 )
 
-                // 防抖
-                if (KeyMappingManager.shouldDebounce()) {
+                // 动作分发：软键盘 toggle（仅在实体/蓝牙键盘连接时生效）
+                // 该动作由 SoftKeyboardToggle 的收敛窗口统一防连按，跳过 300ms 通用防抖，
+                // 否则「按一次打开、再按一次关闭」的第二次按键会被通用防抖吞掉。
+                if (mapping.actionType == DeviceKeyMapping.ACTION_SHOW_SOFT_KEYBOARD) {
+                    if (!SoftKeyboardHelper.hasPhysicalKeyboard(applicationContext)) {
+                        Log.d(TAG, "软键盘动作已跳过：未连接实体/蓝牙键盘")
+                        return false
+                    }
+                    val result = SoftKeyboardHelper.toggleFromAccessibility(this)
+                    Log.i(TAG, "映射命中→软键盘切换: $result")
+                    return true
+                }
+
+                // 防抖（按源键隔离，不同键连按不互相吞掉）
+                if (KeyMappingManager.shouldDebounce(mapping.sourceKeyCode)) {
                     Log.d(TAG, "防抖拦截")
                     KeyMappingLogger.logDebounceBlocked(
                         keyCode = keyCode, mappingId = mapping.id,
@@ -180,25 +193,12 @@ class KeyMappingService : AccessibilityService() {
         KeyMappingLogger.logServiceState(connected = true)
         Log.i(TAG, "键值映射服务已启动")
 
-        // Android 14+ 需要调用来接收硬件按键
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            try {
-                // v6.3: 先尝试带 FLAG_FILTER_KEY_EVENTS 参数的版本，
-                //       某些 ROM 需要显式标志才转发 vendor key (如键值 760)
-                val methodWithFlag = javaClass.superclass.getMethod("requestFilterKeyEvents", Int::class.javaPrimitiveType)
-                methodWithFlag.invoke(this, 1) // FLAG_FILTER_KEY_EVENTS = 1
-                Log.i(TAG, "requestFilterKeyEvents(FLAG_FILTER_KEY_EVENTS) 已调用 (API 34+)")
-            } catch (e: Exception) {
-                Log.w(TAG, "requestFilterKeyEvents(int) 失败: ${e.message}, 尝试无参版本")
-                try {
-                    val method = javaClass.superclass.getMethod("requestFilterKeyEvents")
-                    method.invoke(this)
-                    Log.i(TAG, "requestFilterKeyEvents() 无参版本已调用 (API 34+)")
-                } catch (e2: Exception) {
-                    Log.w(TAG, "requestFilterKeyEvents 全部失败: ${e2.message}")
-                }
-            }
-        }
+        // 硬件按键过滤由 accessibility_service_config.xml 的
+        // canRequestFilterKeyEvents="true" + flagRequestFilterKeyEvents 在连接时生效。
+        // AccessibilityService 没有 requestFilterKeyEvents() 方法，旧版反射调用纯属无效噪音。
+        val filterFlag = android.accessibilityservice.AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+        val enabled = serviceInfo?.flags?.and(filterFlag) == filterFlag
+        Log.i(TAG, "按键过滤标志: $enabled (SDK=${Build.VERSION.SDK_INT})")
     }
 
     override fun onDestroy() {

@@ -15,6 +15,9 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
+import android.text.TextUtils
+import android.util.Log
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.WindowManager
@@ -22,7 +25,6 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import com.batteryanalyzer.MainActivity
-import com.batteryanalyzer.R
 import com.batteryanalyzer.ble.BleManager
 import com.batteryanalyzer.data.BatteryRepository
 import com.batteryanalyzer.data.PreferencesManager
@@ -30,6 +32,8 @@ import com.batteryanalyzer.notification.BatteryNotificationManager
 import com.batteryanalyzer.notification.DeviceIconProvider
 import com.batteryanalyzer.notification.NotificationIdHelper
 import com.batteryanalyzer.stylus.RemarkSyncManager
+import com.batteryanalyzer.stylus.StylusUsageState
+import com.batteryanalyzer.util.DeviceDisplayNames
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.firstOrNull
@@ -43,10 +47,16 @@ import kotlin.math.abs
 class FloatingBatteryService : Service() {
 
     companion object {
+        private const val TAG = "FloatingBatteryService"
         private const val CHANNEL_ID = "floating_battery"
         // NOTIFICATION_ID 已迁移至 NotificationIdHelper.floatingServiceId()
         private const val STATUS_BAR_OFFSET_DP = 60f    // 状态栏偏移(dp)
-        private const val MIN_DRAG_MARGIN_DP = 16f      // 拖动最小边距(dp)
+        /** 固定宽度：避免 WRAP_CONTENT 在软键盘弹出/应用内测量时被压成窄条导致名称截断 */
+        private const val CARD_WIDTH_DP = 116f
+        /** 长按关闭阈值：必须大于系统长按时间且要求零位移，避免拖动过程误关悬浮窗 */
+        private const val LONG_PRESS_CLOSE_MS = 900L
+        /** 轻触即移动：仅需极小位移消除手抖，避免旧版 8dp 阈值带来的拖拽发黏 */
+        private const val DRAG_START_THRESHOLD_DP = 2f
     }
 
     // 窗口层级
@@ -75,9 +85,12 @@ class FloatingBatteryService : Service() {
     private var initialWindowX = 0
     private var initialWindowY = 0
     private var isDragging = false
-    private val dragThreshold = 8f        // 拖动最小识别距离(dp)
     private var dragThresholdPx = 0f
     private var windowLayoutParams: WindowManager.LayoutParams? = null
+    private var pendingX = 0
+    private var pendingY = 0
+    private var frameCallbackScheduled = false
+    private val longPressRunnable = Runnable { closeFloatingWindow() }
 
     // 窗口添加状态（防止重复 addView）
     private var isWindowAdded = false
@@ -88,7 +101,6 @@ class FloatingBatteryService : Service() {
     private var density = 1f
     private var statusBarHeightPx = 0
     private var usableHeight = 0           // 可用高度（排除导航栏/状态栏）
-    private var minDragMarginPx = 0        // 拖动最小边界
 
     // 电量状态缓存（跨线程读写，需 @Volatile）
     @Volatile
@@ -97,6 +109,8 @@ class FloatingBatteryService : Service() {
     private var lastIsCharging = false
     @Volatile
     private var lastSnapshotTime = 0L
+    @Volatile
+    private var lastUsageState: StylusUsageState? = null
     private var currentDeviceName = "未连接"
     private var currentDeviceId: Long = -1
 
@@ -116,27 +130,16 @@ class FloatingBatteryService : Service() {
             if (deviceId == currentDeviceId && displayName != currentDeviceName) {
                 currentDeviceName = displayName
                 deviceText?.post {
-                    deviceText?.text = if (displayName.length > 10) displayName.take(10) + "..." else displayName
+                    deviceText?.text = DeviceDisplayNames.compact(displayName)
                 }
             }
         }
 
         density = resources.displayMetrics.density
-        dragThresholdPx = dragThreshold * density
-        minDragMarginPx = (MIN_DRAG_MARGIN_DP * density).toInt()
+        dragThresholdPx = DRAG_START_THRESHOLD_DP * density
 
-        // 获取实际屏幕尺寸（含系统栏区域，适配大屏平板）
-        val metrics = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val wm = getSystemService(WINDOW_SERVICE) as WindowManager
-            wm.currentWindowMetrics.bounds.apply {
-                // Android 11+：使用窗口指标获取完整屏幕区域
-            }
-            resources.displayMetrics
-        } else {
-            resources.displayMetrics
-        }
-        screenWidth = metrics.widthPixels
-        screenHeight = metrics.heightPixels
+        screenWidth = resources.displayMetrics.widthPixels
+        screenHeight = resources.displayMetrics.heightPixels
 
         // 获取状态栏高度
         val resourceId = resources.getIdentifier("status_bar_height", "dimen", "android")
@@ -180,6 +183,7 @@ class FloatingBatteryService : Service() {
 
         val pad = (10 * density).toInt()
         val statusOffsetPx = (STATUS_BAR_OFFSET_DP * density).toInt()
+        val cardWidthPx = (CARD_WIDTH_DP * density).toInt()
 
         // === 内容卡片 (直接使用 LinearLayout 作为根容器) ===
         rootContainer = LinearLayout(this).apply {
@@ -191,14 +195,18 @@ class FloatingBatteryService : Service() {
             }
         }
 
-        // 设备名称
+        // 设备名称：MATCH_PARENT + 省略号，保证任何测量环境下名称都不会被硬裁切
         deviceText = TextView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
             text = "---"
-            textSize = 10f
+            textSize = 11f
             setTextColor(Color.argb(200, 255, 255, 255))
             gravity = Gravity.CENTER
-            maxEms = 12
-            setSingleLine(true)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         }
         rootContainer?.addView(deviceText)
 
@@ -209,41 +217,35 @@ class FloatingBatteryService : Service() {
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             typeface = Typeface.DEFAULT_BOLD
-            setOnLongClickListener {
-                val prefsMgr = PreferencesManager(this@FloatingBatteryService)
-                kotlinx.coroutines.runBlocking {
-                    prefsMgr.setFloatingWindowEnabled(false)
-                }
-                stopSelf()
-                true
-            }
         }
         rootContainer?.addView(batteryText)
 
         // 状态文字
         statusText = TextView(this).apply {
             text = "未连接"
-            textSize = 9f
+            textSize = 11f
             setTextColor(Color.argb(180, 255, 255, 255))
             gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         }
         rootContainer?.addView(statusText)
 
         // === 设置触摸监听 (自由拖动，无吸附) ===
         rootContainer?.setOnTouchListener { _, event -> handleTouch(event) }
 
-        // === 窗口参数 ===
+        // === 窗口参数：固定宽度，高度自适应 ===
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            cardWidthPx,
             WindowManager.LayoutParams.WRAP_CONTENT,
             layoutType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = screenWidth - pad - (80 * density).toInt()  // 默认右上角
+            x = screenWidth - pad - cardWidthPx  // 默认右上角
             y = statusOffsetPx
         }
         windowLayoutParams = params
@@ -251,10 +253,10 @@ class FloatingBatteryService : Service() {
         isWindowAdded = true
     }
 
-    // ========================= 触摸交互（自由拖动，无吸附）=========================
+    // ========================= 触摸交互（轻触移动 / 长按关闭）=========================
 
     private fun handleTouch(event: MotionEvent): Boolean {
-        when (event.action) {
+        when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 initialTouchX = event.rawX
                 initialTouchY = event.rawY
@@ -263,34 +265,28 @@ class FloatingBatteryService : Service() {
                     initialWindowY = it.y
                 }
                 isDragging = false
+                rootContainer?.removeCallbacks(longPressRunnable)
+                rootContainer?.postDelayed(longPressRunnable, LONG_PRESS_CLOSE_MS)
                 return true
             }
 
             MotionEvent.ACTION_MOVE -> {
                 val dx = event.rawX - initialTouchX
                 val dy = event.rawY - initialTouchY
-                val absDx = abs(dx)
-                val absDy = abs(dy)
 
-                if (!isDragging && (absDx > dragThresholdPx || absDy > dragThresholdPx)) {
+                if (!isDragging && (abs(dx) > dragThresholdPx || abs(dy) > dragThresholdPx)) {
                     isDragging = true
+                    rootContainer?.removeCallbacks(longPressRunnable)
                 }
 
                 if (isDragging) {
-                    updateWindowPosition(
-                        initialWindowX + dx.toInt(),
-                        initialWindowY + dy.toInt()
-                    )
+                    scheduleWindowPosition(initialWindowX + dx.toInt(), initialWindowY + dy.toInt())
                 }
                 return true
             }
 
-            MotionEvent.ACTION_UP -> {
-                isDragging = false
-                return true
-            }
-
-            MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                rootContainer?.removeCallbacks(longPressRunnable)
                 isDragging = false
                 return true
             }
@@ -298,33 +294,44 @@ class FloatingBatteryService : Service() {
         return false
     }
 
+    /** 同一帧内多次 MOVE 只保留最后一次坐标，避免高频 updateViewLayout 阻塞主线程 */
+    private fun scheduleWindowPosition(x: Int, y: Int) {
+        pendingX = x
+        pendingY = y
+        if (frameCallbackScheduled) return
+        frameCallbackScheduled = true
+        Choreographer.getInstance().postFrameCallback {
+            frameCallbackScheduled = false
+            if (isWindowAdded) updateWindowPosition(pendingX, pendingY)
+        }
+    }
+
+    private fun closeFloatingWindow() {
+        Log.i(TAG, "长按关闭悬浮窗")
+        scope.launch { prefs.setFloatingWindowEnabled(false) }
+        stopSelf()
+    }
+
     /**
-     * 更新窗口位置，适配大尺寸平板
-     * X 轴边界：视图至少保留 minDragMarginPx 在屏幕内可见
-     * Y 轴边界：0 ~ usableHeight 减去视图高度
+     * 更新窗口位置，保持整个悬浮窗始终可见，避免 FLAG_LAYOUT_NO_LIMITS 引起的系统栏重排。
      */
     private fun updateWindowPosition(x: Int, y: Int) {
         val container = rootContainer ?: return
-        windowLayoutParams?.let { params ->
-            val viewWidth = container.width
-            val viewHeight = container.height
+        val params = windowLayoutParams ?: return
+        val actualWidth = if (params.width > 0) params.width
+                          else if (container.width > 0) container.width else (CARD_WIDTH_DP * density).toInt()
+        val actualHeight = if (container.height > 0) container.height else (50 * density).toInt()
 
-            // 计算合理边界，确保悬浮窗不完全移出屏幕
-            val actualWidth = if (viewWidth > 0) viewWidth else (120 * density).toInt()
-            val actualHeight = if (viewHeight > 0) viewHeight else (50 * density).toInt()
+        val maxX = (screenWidth - actualWidth).coerceAtLeast(0)
+        val maxY = (usableHeight - actualHeight).coerceAtLeast(0)
+        val minY = statusBarHeightPx.coerceAtMost(maxY)
+        params.x = x.coerceIn(0, maxX)
+        params.y = y.coerceIn(minY, maxY)
 
-            // X 轴：至少露出 minDragMarginPx，最多不超出屏幕右边缘
-            val maxX = screenWidth - minDragMarginPx
-            val minX = -(actualWidth - minDragMarginPx)
-            params.x = x.coerceIn(minX, maxX)
-
-            // Y 轴：0 ~ usableHeight - 视图高度，适配大屏平板
-            val maxY = (usableHeight - actualHeight).coerceAtLeast(0)
-            params.y = y.coerceIn(0, maxY)
-
-            try {
-                windowManager.updateViewLayout(container, params)
-            } catch (_: Exception) {}
+        try {
+            windowManager.updateViewLayout(container, params)
+        } catch (e: Exception) {
+            Log.w(TAG, "更新悬浮窗位置失败", e)
         }
     }
 
@@ -345,13 +352,19 @@ class FloatingBatteryService : Service() {
                         }
                         currentDeviceId = snapshot.deviceId
                     }
-                    if (snapshot.level != lastBatteryLevel || snapshot.isCharging != lastIsCharging) {
+                    // 名称或使用状态变化（电量相同）也必须刷新，否则悬浮窗残留旧名称/状态
+                    if (snapshot.level != lastBatteryLevel ||
+                        snapshot.isCharging != lastIsCharging ||
+                        name != currentDeviceName ||
+                        snapshot.usageState != lastUsageState
+                    ) {
                         currentDeviceName = name
                         withContext(Dispatchers.Main) {
                             updateFloatingView(currentDeviceName, snapshot.level, snapshot.isCharging)
                         }
                         lastBatteryLevel = snapshot.level
                         lastIsCharging = snapshot.isCharging
+                        lastUsageState = snapshot.usageState
                     }
                 }
             }
@@ -375,7 +388,9 @@ class FloatingBatteryService : Service() {
                             val level = latestRecord?.batteryLevel ?: -1
                             val isCharging = latestRecord?.isCharging ?: false
                             val displayName = device.displayName // 使用备注名
-                            if (level != lastBatteryLevel || isCharging != lastIsCharging) {
+                            if (level != lastBatteryLevel || isCharging != lastIsCharging ||
+                                currentDeviceName != displayName
+                            ) {
                                 withContext(Dispatchers.Main) {
                                     updateFloatingView(displayName, level, isCharging)
                                 }
@@ -394,7 +409,7 @@ class FloatingBatteryService : Service() {
     }
 
     private suspend fun updateFloatingView(deviceName: String, level: Int, isCharging: Boolean) {
-        deviceText?.text = if (deviceName.length > 10) deviceName.take(10) + "..." else deviceName
+        deviceText?.text = DeviceDisplayNames.compact(deviceName)
 
         batteryText?.text = if (level >= 0) "$level%" else "--"
         batteryText?.setTextColor(
@@ -407,13 +422,19 @@ class FloatingBatteryService : Service() {
             }
         )
 
+        val usage = BatteryMonitorService.batterySnapshot.value.usageState
         val thresholdStatus = notificationManager.getThresholdStatusText(level, isCharging, currentDeviceId)
-        statusText?.text = thresholdStatus ?: when {
-            level < 0 -> "未连接"
-            isCharging -> "⚡ 充电中"
-            level <= 10 -> "极低电量"
-            level <= 40 -> "电量不足"
-            else -> "电量充足"
+        statusText?.text = thresholdStatus ?: when (usage) {
+            StylusUsageState.CHARGING -> "⚡ 充电中"
+            StylusUsageState.IDLE -> "待机中"
+            StylusUsageState.DISCONNECTED -> "未连接"
+            else -> when {
+                level < 0 -> "未连接"
+                isCharging -> "⚡ 充电中"
+                level <= 10 -> "极低电量"
+                level <= 40 -> "电量不足"
+                else -> "电量充足"
+            }
         }
 
         statusText?.setTextColor(
@@ -457,6 +478,7 @@ class FloatingBatteryService : Service() {
     }
 
     override fun onDestroy() {
+        rootContainer?.removeCallbacks(longPressRunnable)
         scope.cancel()
         RemarkSyncManager.unregister(this, remarkReceiver)
         remarkReceiver = null

@@ -14,6 +14,8 @@ import com.batteryanalyzer.model.CustomKeyCode
 import com.batteryanalyzer.model.DeviceKeyMapping
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,6 +23,9 @@ import kotlinx.coroutines.launch
 import rikka.shizuku.Shizuku
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.lang.reflect.Modifier
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /**
  * 键值映射管理器 v6.4
@@ -38,7 +43,8 @@ object KeyMappingManager {
     private const val TAG = "KeyMappingManager"
     private const val PREFS_NAME = "key_mapping_prefs"
     private const val KEY_LAST_DETECTED = "last_detected_code"
-    private const val DEBOUNCE_MS = 300L
+    private const val DEBOUNCE_MS = KeyDebounce.DEFAULT_WINDOW_MS
+    private val keyDebounce = KeyDebounce(DEBOUNCE_MS)
 
     // ============ 注入方法枚举 ============
 
@@ -66,14 +72,14 @@ object KeyMappingManager {
         "KEYCODE_MUTE" to 91, "KEYCODE_WINDOW" to 171,
         "KEYCODE_SLEEP" to 223, "KEYCODE_WAKEUP" to 224, "KEYCODE_FLASHLIGHT" to 265,
         "KEYCODE_SYSRQ" to 120,
-        "KEYCODE_STYLUS_BUTTON_PRIMARY" to 334, "KEYCODE_STYLUS_BUTTON_SECONDARY" to 335,
-        "KEYCODE_STYLUS_BUTTON_TERTIARY" to 336, "KEYCODE_STYLUS_BUTTON_TAIL" to 337,
+        "KEYCODE_STYLUS_BUTTON_PRIMARY" to 308, "KEYCODE_STYLUS_BUTTON_SECONDARY" to 309,
+        "KEYCODE_STYLUS_BUTTON_TERTIARY" to 310, "KEYCODE_STYLUS_BUTTON_TAIL" to 311,
         "KEYCODE_DPAD_UP" to 19, "KEYCODE_DPAD_DOWN" to 20,
         "KEYCODE_DPAD_LEFT" to 21, "KEYCODE_DPAD_RIGHT" to 22, "KEYCODE_DPAD_CENTER" to 23,
         "KEYCODE_ESCAPE" to 111, "KEYCODE_ENTER" to 66, "KEYCODE_DEL" to 67,
         "KEYCODE_TAB" to 61, "KEYCODE_SPACE" to 62,
         "KEYCODE_PAGE_UP" to 92, "KEYCODE_PAGE_DOWN" to 93,
-        "KEYCODE_SCREENSHOT" to 120, "KEYCODE_BRIGHTNESS_UP" to 221, "KEYCODE_BRIGHTNESS_DOWN" to 220,
+        "KEYCODE_SCREENSHOT" to 318, "KEYCODE_BRIGHTNESS_UP" to 221, "KEYCODE_BRIGHTNESS_DOWN" to 220,
         // 扩展：英文特殊标点符号和数字
         "KEYCODE_0" to 7, "KEYCODE_1" to 8, "KEYCODE_2" to 9, "KEYCODE_3" to 10, "KEYCODE_4" to 11,
         "KEYCODE_5" to 12, "KEYCODE_6" to 13, "KEYCODE_7" to 14, "KEYCODE_8" to 15, "KEYCODE_9" to 16,
@@ -107,16 +113,10 @@ object KeyMappingManager {
         "KEYCODE_F1" to 131, "KEYCODE_F2" to 132, "KEYCODE_F3" to 133, "KEYCODE_F4" to 134,
         "KEYCODE_F5" to 135, "KEYCODE_F6" to 136, "KEYCODE_F7" to 137, "KEYCODE_F8" to 138,
         "KEYCODE_F9" to 139, "KEYCODE_F10" to 140, "KEYCODE_F11" to 141, "KEYCODE_F12" to 142,
-    )
-
-    private val linuxKeyCodes = mapOf(
-        "KEY_BACK" to 158, "KEY_HOMEPAGE" to 172, "KEY_MENU" to 139, "KEY_SEARCH" to 217,
-        "KEY_VOLUMEUP" to 115, "KEY_VOLUMEDOWN" to 114, "KEY_POWER" to 116,
-        "KEY_SLEEP" to 142, "KEY_WAKEUP" to 143, "KEY_CAMERA" to 212, "KEY_CONFIG" to 213,
-        "KEY_SELECT" to 353, "KEY_STYLUS" to 331, "BTN_STYLUS" to 331,
-        "BTN_STYLUS2" to 332, "BTN_STYLUS3" to 333,
-        "KEY_PLAYPAUSE" to 164, "KEY_NEXTSONG" to 163,
-        "KEY_PREVIOUSSONG" to 165, "KEY_STOPCD" to 166, "KEY_MUTE" to 113,
+        // 荣耀 MagicOS 扩展 Android KeyEvent 常量（由设备 framework.jar 定义，超出 AOSP 0..288）
+        "KEYCODE_VOICE_INPUT" to 745, "KEYCODE_MIC_MUTE" to 758,
+        "KEYCODE_CAMERA_FRONT" to 759, "KEYCODE_HONOR_SEARCH" to 760,
+        "KEYCODE_NOTEPAD" to 761, "KEYCODE_APP1" to 762, "KEYCODE_APP2" to 763,
     )
 
     private val aliases = mapOf(
@@ -125,23 +125,39 @@ object KeyMappingManager {
         "SLEEP" to 223, "WAKEUP" to 224, "FLASHLIGHT" to 265,
         "PLAY_PAUSE" to 85, "MEDIA_NEXT" to 87, "MEDIA_PREVIOUS" to 88,
         "MUTE" to 91, "APP_SWITCH" to 187, "NOTIFICATION" to 83,
-        "STYLUS" to 334, "STYLUS2" to 335,
+        "STYLUS" to 308, "STYLUS2" to 309,
     )
 
-    private val allNamesToCode: Map<String, Int> by lazy {
-        val map = mutableMapOf<String, Int>()
-        androidKeyCodes.forEach { (k, v) -> map[k.uppercase()] = v; map[k] = v }
-        linuxKeyCodes.forEach { (k, v) -> map[k.uppercase()] = v; map[k] = v }
-        aliases.forEach { (k, v) -> map[k.uppercase()] = v; map[k] = v }
-        map["VOLUME+"] = 24; map["VOLUME-"] = 25
-        map["STYLUS_BUTTON"] = 334; map["STYLUS_BUTTON_PRIMARY"] = 334
-        map
+    /** 仅包含 Android KeyEvent 命名空间（含运行时反射出的 OEM 扩展），不含 Linux evdev 码 */
+    private val allNamesToCode = mutableMapOf<String, Int>().apply {
+        androidKeyCodes.forEach { (k, v) -> put(k.uppercase(), v); put(k, v) }
+        aliases.forEach { (k, v) -> put(k.uppercase(), v); put(k, v) }
+        put("VOLUME+", 24); put("VOLUME-", 25)
+        put("STYLUS_BUTTON", 308); put("STYLUS_BUTTON_PRIMARY", 308)
     }
 
-    private val allCodesToName: Map<Int, String> by lazy {
-        val map = mutableMapOf<Int, String>()
-        androidKeyCodes.forEach { (k, v) -> map[v] = k }
-        map
+    private val allCodesToName = mutableMapOf<Int, String>().apply {
+        androidKeyCodes.forEach { (k, v) -> put(v, k) }
+    }
+
+    /** 运行时从设备 framework 的 KeyEvent 类补齐所有 OEM 扩展键码（避免被误注册为 UNKNOWN） */
+    private fun loadRuntimeAndroidKeyCodes() {
+        try {
+            KeyEvent::class.java.fields.forEach { field ->
+                if (field.name.startsWith("KEYCODE_") &&
+                    field.type == Int::class.javaPrimitiveType &&
+                    Modifier.isStatic(field.modifiers)
+                ) {
+                    val code = field.getInt(null)
+                    if (code > 0) {
+                        allNamesToCode[field.name] = code
+                        allCodesToName.putIfAbsent(code, field.name)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "扫描设备 KeyEvent 扩展常量失败: ${e.message}")
+        }
     }
 
     // ============ v6.4: Linux→Android 键值反向映射缓存 ============
@@ -228,7 +244,6 @@ object KeyMappingManager {
     @Volatile
     var accessibilityService: AccessibilityService? = null
 
-    private var lastTriggerTime = 0L
     private var appContext: Context? = null
     private var repository: BatteryRepository? = null
     private var shizukuInitialized = false
@@ -241,6 +256,23 @@ object KeyMappingManager {
     // v6.10: getevent 操作防抖时间戳，防止快速 start/stop 导致闪烁
     @Volatile
     private var lastGeteventToggleTime = 0L
+
+    /**
+     * 单一有句柄的 DB 写入协程作用域（单线程 FIFO）：
+     * 取代散落各处的 CoroutineScope(IO).launch，保证快速切换设备/保存映射时写库有序，
+     * UI 列表不会因并发写库乱序而回滚。
+     */
+    private val dbScope = CoroutineScope(
+        SupervisorJob() + Executors.newSingleThreadExecutor { r ->
+            Thread(r, "keymap-db-write").apply { isDaemon = true }
+        }.asCoroutineDispatcher()
+    )
+
+    /** 键值注入串行执行器：单线程复用，避免每次按键新建线程造成延迟堆积 */
+    private val injectionExecutor: ExecutorService =
+        Executors.newSingleThreadExecutor { r ->
+            Thread(r, "key-injection").apply { isDaemon = true }
+        }
 
     // ============ Shizuku 监听器 ============
 
@@ -281,6 +313,9 @@ object KeyMappingManager {
         // v6.5: 初始化键值映射日志文件
         KeyMappingLogger.init(context.applicationContext)
 
+        // 扫描设备 framework 的 KeyEvent OEM 常量（如 HONOR_SEARCH=760）
+        loadRuntimeAndroidKeyCodes()
+
         // v6.4: 预加载 .kl 文件以建立 Linux→Android 键值映射
         loadKeyLayoutMappings()
 
@@ -317,7 +352,7 @@ object KeyMappingManager {
 
         if (deviceId > 0) {
             val repo = repository ?: return
-            CoroutineScope(Dispatchers.IO).launch {
+            dbScope.launch {
                 try {
                     repo.keyMappingDao.updateEnabledByDeviceId(deviceId, enabled)
                     Log.d(TAG, "设备 $deviceId 所有映射已${if (enabled) "启用" else "停用"}")
@@ -333,7 +368,7 @@ object KeyMappingManager {
      */
     fun toggleMappingEnabled(mappingId: Long, enabled: Boolean) {
         val repo = repository ?: return
-        CoroutineScope(Dispatchers.IO).launch {
+        dbScope.launch {
             try {
                 repo.keyMappingDao.updateEnabledById(mappingId, enabled)
                 // 刷新本地列表
@@ -350,7 +385,7 @@ object KeyMappingManager {
     /** 从数据库刷新自定义键值字典 */
     fun refreshCustomKeyCodes() {
         val repo = repository ?: return
-        CoroutineScope(Dispatchers.IO).launch {
+        dbScope.launch {
             try {
                 val customCodes = repo.customKeyCodeDao.getAll()
                 customNamesToCode.clear()
@@ -375,7 +410,7 @@ object KeyMappingManager {
      */
     fun registerCustomKeyCode(code: Int, name: String, description: String = "", callback: (Boolean) -> Unit = {}) {
         val repo = repository ?: return
-        CoroutineScope(Dispatchers.IO).launch {
+        dbScope.launch {
             try {
                 val result = repo.customKeyCodeDao.insertIfNotExists(
                     CustomKeyCode(
@@ -404,7 +439,7 @@ object KeyMappingManager {
     /** 获取所有自定义键值（用于 UI 展示） */
     fun getAllCustomKeyCodes(callback: (List<CustomKeyCode>) -> Unit) {
         val repo = repository ?: return
-        CoroutineScope(Dispatchers.IO).launch {
+        dbScope.launch {
             try {
                 val codes = repo.customKeyCodeDao.getAll()
                 kotlinx.coroutines.withContext(Dispatchers.Main) { callback(codes) }
@@ -432,7 +467,7 @@ object KeyMappingManager {
      */
     fun loadDeviceMapping(deviceId: Long) {
         val repo = repository ?: return
-        CoroutineScope(Dispatchers.IO).launch {
+        dbScope.launch {
             try {
                 val mappings = repo.keyMappingDao.getByDeviceId(deviceId)
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
@@ -460,7 +495,7 @@ object KeyMappingManager {
      */
     fun saveMapping(mapping: DeviceKeyMapping) {
         val repo = repository ?: return
-        CoroutineScope(Dispatchers.IO).launch {
+        dbScope.launch {
             try {
                 val existing = if (mapping.id > 0) repo.keyMappingDao.getById(mapping.id) else null
                 val saved = mapping.copy(
@@ -492,7 +527,7 @@ object KeyMappingManager {
         val deviceId = _currentDeviceId.value
         if (deviceId <= 0) return
         val repo = repository ?: return
-        CoroutineScope(Dispatchers.IO).launch {
+        dbScope.launch {
             try {
                 val mapping = DeviceKeyMapping(
                     deviceId = deviceId,
@@ -519,7 +554,7 @@ object KeyMappingManager {
      */
     fun deleteMapping(mappingId: Long) {
         val repo = repository ?: return
-        CoroutineScope(Dispatchers.IO).launch {
+        dbScope.launch {
             try {
                 repo.keyMappingDao.deleteById(mappingId)
                 Log.d(TAG, "已删除映射: $mappingId")
@@ -540,7 +575,7 @@ object KeyMappingManager {
         if (code > 0 && !isKnownKeyCode(code)) {
             registerCustomKeyCode(code, "KEYCODE_VALUE_$code", "键值映射录入")
         }
-        CoroutineScope(Dispatchers.IO).launch {
+        dbScope.launch {
             try {
                 repo.keyMappingDao.updateSourceById(mappingId, code, label)
                 val updated = _mappingsList.value.map {
@@ -564,7 +599,7 @@ object KeyMappingManager {
         if (code > 0 && !isKnownKeyCode(code)) {
             registerCustomKeyCode(code, "KEYCODE_VALUE_$code", "键值映射录入")
         }
-        CoroutineScope(Dispatchers.IO).launch {
+        dbScope.launch {
             try {
                 repo.keyMappingDao.updateTargetById(mappingId, code, label)
                 val updated = _mappingsList.value.map {
@@ -582,9 +617,60 @@ object KeyMappingManager {
      * v6.0: 获取当前设备所有已启用的映射 (供无障碍服务使用)
      */
     fun getEnabledMappings(): List<DeviceKeyMapping> {
-        return _mappingsList.value.filter {
-            it.isEnabled && it.sourceKeyCode > 0 && it.targetKeyCode > 0
+        return _mappingsList.value.filter { it.isEnabled && DeviceKeyMapping.isRuleReady(it) }
+    }
+
+    /** 更新映射动作类型（注入目标键值 / 唤出软键盘） */
+    fun updateMappingAction(mappingId: Long, actionType: String) {
+        val repo = repository ?: return
+        dbScope.launch {
+            try {
+                repo.keyMappingDao.updateActionById(
+                    mappingId, actionType, System.currentTimeMillis()
+                )
+                _mappingsList.value = _mappingsList.value.map {
+                    if (it.id == mappingId) it.copy(actionType = actionType, updatedAt = System.currentTimeMillis())
+                    else it
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "更新映射动作失败: ${e.message}")
+            }
         }
+    }
+
+    /**
+     * 一键配置「745 语音输入键 → 弹出软键盘」。
+     * 复用同一张 device_key_mappings 表，避免用户找不到动作选择器；
+     * 同时停用该设备其他 745 规则，防止目标键值规则抢先命中。
+     */
+    suspend fun configureVoiceKeyToSoftKeyboard(deviceId: Long): String {
+        if (deviceId <= 0) return "请先选择一个实体输入设备"
+        val repo = repository ?: return "仓库未初始化"
+        val rows = repo.keyMappingDao.getByDeviceId(deviceId)
+        val existing = rows.firstOrNull { it.sourceKeyCode == 745 && it.actionType == DeviceKeyMapping.ACTION_SHOW_SOFT_KEYBOARD }
+        val target = existing ?: rows.firstOrNull { it.sourceKeyCode == 745 }
+        val now = System.currentTimeMillis()
+        if (target != null) {
+            repo.keyMappingDao.updateActionById(target.id, DeviceKeyMapping.ACTION_SHOW_SOFT_KEYBOARD, now)
+            repo.keyMappingDao.updateTargetById(target.id, -1, "", now)
+            for (row in rows.filter { it.sourceKeyCode == 745 && it.id != target.id && it.isEnabled }) {
+                repo.keyMappingDao.updateEnabledById(row.id, false, now)
+            }
+            if (!target.isEnabled) repo.keyMappingDao.updateEnabledById(target.id, true, now)
+        } else {
+            repo.keyMappingDao.insert(
+                DeviceKeyMapping(
+                    deviceId = deviceId,
+                    sourceKeyCode = 745,
+                    sourceLabel = "语音输入法唤醒",
+                    actionType = DeviceKeyMapping.ACTION_SHOW_SOFT_KEYBOARD,
+                    isEnabled = true,
+                    injectionMethod = _availableInjectionMethod.value.name,
+                )
+            )
+        }
+        loadDeviceMapping(deviceId)
+        return "已启用：745 语音键 → 弹出软键盘（仅实体/蓝牙键盘连接时生效）"
     }
 
     /**
@@ -605,7 +691,7 @@ object KeyMappingManager {
         val deviceId = _currentDeviceId.value
         if (deviceId <= 0) return
         val repo = repository ?: return
-        CoroutineScope(Dispatchers.IO).launch {
+        dbScope.launch {
             try {
                 // v6.0: 保存列表中所有的映射
                 _mappingsList.value.forEach { mapping ->
@@ -723,10 +809,9 @@ object KeyMappingManager {
         Thread {
             try {
                 val process = Runtime.getRuntime().exec(arrayOf("sh", "-c", "echo ADB_OK"))
-                val reader = BufferedReader(InputStreamReader(process.inputStream))
-                val result = reader.readLine()
-                process.waitFor()
-                _adbAuthorized.value = (process.exitValue() == 0 && result?.contains("ADB_OK") == true)
+                val result = BufferedReader(InputStreamReader(process.inputStream)).use { it.readLine() }
+                try { process.destroy() } catch (_: Exception) {}
+                _adbAuthorized.value = result?.contains("ADB_OK") == true
             } catch (_: Exception) {
                 _adbAuthorized.value = false
             }
@@ -797,7 +882,19 @@ object KeyMappingManager {
         if (mappingId > 0) _currentEditingMappingId.value = mappingId
         appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             ?.edit()?.putInt(KEY_LAST_DETECTED, -1)?.apply()
-        Log.d(TAG, "学习模式启动: target=${target.name}, mappingId=$mappingId")
+
+        // 荣耀 OEM 键（745–763 等）在系统层被消费，无障碍 onKeyEvent 收不到；
+        // 学习时自动改用 getevent 底层监听，经 .kl 转换成 Android 键码后回填。
+        // 若 Shizuku 未授权，仍保留无障碍学习路径用于普通键。
+        if (geteventMonitorThread != null || _geteventActive.value) {
+            stopGeteventMonitor()
+        }
+        startGeteventMonitor(
+            stopAfterFirstCapture = true,
+            ignoreDebounce = true,
+            onError = { msg -> Log.w(TAG, "学习模式底层监听未启动（无障碍学习仍可用）: $msg") },
+        )
+        Log.d(TAG, "学习模式启动: target=${target.name}, mappingId=$mappingId, rawMonitor=${_geteventActive.value}")
     }
 
     fun stopLearnMode() {
@@ -815,29 +912,126 @@ object KeyMappingManager {
         Log.d(TAG, "学习模式停止")
     }
 
+    /**
+     * 无障碍层检测到 Android KeyEvent（历史入口，保留兼容）。
+     * 这里的 keyCode / scanCode 都是真实事件字段，不做跨空间猜测。
+     */
     fun onKeyDetected(keyCode: Int, scanCode: Int = 0) {
-        _lastDetectedKey.value = keyCode
-        saveLastDetected(keyCode)
+        onKeyDetected(KeyRef.android(keyCode), null, scanCode)
+    }
 
-        // v6.4: 建立 Linux(scanCode) ↔ Android(keyCode) 双向映射
-        if (scanCode > 0 && keyCode > 0 && scanCode != keyCode) {
-            linuxToAndroidMap[scanCode] = keyCode
-            androidToLinuxMap[keyCode] = scanCode
-            Log.d(TAG, "建立键值映射: Linux($scanCode) → Android($keyCode)")
+    /**
+     * 命名空间安全的检测入口。
+     *
+     * - 仅 [KeySpace.ANDROID] 能填入学习结果（数据库与注入管道均以 Android KeyEvent 为约定空间）
+     * - [KeySpace.EVDEV] / [KeySpace.HID_USAGE] 必须先经 .kl 显式转换，否则拒绝写入，
+     *   防止把 Linux 键值当成 Android 键值学习并触发错误的映射匹配
+     */
+    fun onKeyDetected(ref: KeyRef, raw: RawKeyEvent? = null, scanCode: Int = 0) {
+        val androidCode = when (ref.space) {
+            KeySpace.ANDROID -> ref.code
+            KeySpace.EVDEV -> linuxToAndroidMap[ref.code]
+            KeySpace.HID_USAGE -> null
+        }
+        if (androidCode == null || androidCode <= 0) {
+            Log.w(TAG, "拒绝写入非 Android 键值: ref=$ref, hidUsage=${raw?.hidUsage?.toString(16)}")
+            return
+        }
+        if (_learnTarget.value == LearnTarget.TARGET && ref.space != KeySpace.ANDROID) {
+            Log.w(TAG, "目标键学习只接受 Android KeyEvent，拒绝 $ref")
+            return
         }
 
-        // v6.2: 学习模式下自动注册未知键值到字典（无需弹窗确认）
-        if (keyCode > 0 && !isKnownKeyCode(keyCode)) {
-            val autoName = "KEYCODE_UNKNOWN_$keyCode"
-            registerCustomKeyCode(keyCode, autoName, "自动学习录入") { isNew ->
-                Log.i(TAG, if (isNew) "自动注册新键值: $keyCode → $autoName"
-                else "键值 $keyCode 已存在于字典，跳过注册")
+        _lastDetectedKey.value = androidCode
+        saveLastDetected(androidCode)
+
+        // 建立 Linux(scanCode) ↔ Android(keyCode) 双向映射（仅来自真实无障碍事件）
+        if (scanCode > 0 && androidCode > 0 && scanCode != androidCode) {
+            linuxToAndroidMap[scanCode] = androidCode
+            androidToLinuxMap[androidCode] = scanCode
+            Log.d(TAG, "建立键值映射: Linux($scanCode) → Android($androidCode)")
+        }
+
+        // 学习模式下自动注册未知键值到字典（荣耀 OEM 键码现已被识别，不会被误注册为 UNKNOWN）
+        if (!isKnownKeyCode(androidCode)) {
+            val autoName = "KEYCODE_UNKNOWN_$androidCode"
+            registerCustomKeyCode(androidCode, autoName, "自动学习录入") { isNew ->
+                Log.i(TAG, if (isNew) "自动注册新键值: $androidCode → $autoName"
+                else "键值 $androidCode 已存在于字典，跳过注册")
             }
         }
-        Log.d(TAG, "检测到键值: keyCode=$keyCode, scanCode=$scanCode")
+        Log.d(TAG, "检测到键值: android=$androidCode, sourceSpace=${ref.space}, hidUsage=${raw?.hidUsage?.toString(16)}")
+    }
+
+    /** 当前设备所有已知 Android KeyEvent 码（含 OEM 扩展与自定义字典） */
+    fun knownAndroidKeyCodes(): Set<Int> = allCodesToName.keys + customCodesToName.keys
+
+    /**
+     * 命名空间安全的源键匹配，供 KeyMappingService.onKeyEvent 调用。
+     * 替代旧版 `keyCode == code || scanCode == code` 的裸整数比较，
+     * 消除 Android 760 与 Linux 760 等数值巧合导致的误命中。
+     */
+    fun matchesSourceKey(sourceKeyCode: Int, keyCode: Int, scanCode: Int): Boolean {
+        val ref = KeyCodeResolver.coerceStoredSource(
+            sourceKeyCode, knownAndroidKeyCodes(), linuxToAndroidMap
+        ) ?: return false
+        return KeyCodeResolver.matchesSource(ref, keyCode, scanCode, linuxToAndroidMap)
     }
 
     // ============ v6.7: getevent 底层监听 (绕过系统拦截, 捕获 760 等厂商键值) ============
+
+    /**
+     * 若 evdev 守护进程 honor_keymapd 正在运行，发送 SIGTERM 释放 EVIOCGRAB(1)。
+     * 守护进程退出时会执行 UI_DEV_DESTROY + EVIOCGRAB(0)，随后 getevent 可重新读取原始事件。
+     * @return 是否确实终止了守护进程
+     */
+    fun releaseEvdevDaemonIfRunning(): Boolean {
+        if (!hasShizukuPermission()) return false
+        return try {
+            val method = Shizuku::class.java.getDeclaredMethod(
+                "newProcess",
+                Array<String>::class.java,
+                Array<String>::class.java,
+                String::class.java
+            )
+            method.isAccessible = true
+            val pidResult = ShizukuProcessRunner.run(method, arrayOf("pidof", "honor_keymapd"))
+            val pid = pidResult.stdout.trim().split(Regex("\\s+")).firstOrNull()
+            if (pid.isNullOrBlank()) return false
+            val killResult = ShizukuProcessRunner.run(method, arrayOf("kill", "-TERM", pid))
+            val killOk = killResult.completed && killResult.combined.isBlank()
+            // ★ 只发 SIGTERM 不代表 EVIOCGRAB 已释放：轮询至进程真正消失（最多 1 秒）
+            if (killOk) {
+                repeat(10) {
+                    val check = ShizukuProcessRunner.run(method, arrayOf("pidof", "honor_keymapd"))
+                    if (check.stdout.trim().isBlank()) return true
+                    Thread.sleep(100)
+                }
+            }
+            killOk
+        } catch (t: Throwable) {
+            Log.w(TAG, "释放 honor_keymapd 失败: ${t.message}")
+            false
+        }
+    }
+
+    /**
+     * 导出可用于 honor_keymapd 的 evdev 规则（"源 evdev 码 目标 evdev 码"）。
+     * ★ 命名空间硬隔离：只导出源为 EVDEV 且目标能反查到 EVDEV 的映射，
+     *   绝不把 Android KeyEvent 码误当 evdev 码。
+     */
+    fun exportEvdevRules(): List<String> {
+        val lines = mutableListOf<String>()
+        for (m in getEnabledMappings()) {
+            val ref = KeyCodeResolver.coerceStoredSource(
+                m.sourceKeyCode, knownAndroidKeyCodes(), linuxToAndroidMap
+            ) ?: continue
+            if (ref.space != KeySpace.EVDEV) continue
+            val target = androidToLinuxMap[m.targetKeyCode] ?: continue
+            lines.add("${ref.code} $target")
+        }
+        return lines
+    }
 
     /**
      * 通过 Shizuku 执行 getevent 直接读取 /dev/input/eventX 的原始 HID 数据。
@@ -848,10 +1042,10 @@ object KeyMappingManager {
      *   getevent 直接读取内核 evdev 层的原始事件, 完全绕过 Android 输入系统, 不受任何拦截。
      *
      * 工作原理:
-     *   1. 使用 Shizuku 执行 `getevent -l` (带标签的人类可读模式)
+     *   1. 使用 Shizuku 执行 `getevent -t` (十六进制 type/code/value 模式)
      *   2. 监控所有 /dev/input/event* 设备
-     *   3. 解析 EV_KEY 事件, 提取键值 (扫描码)
-     *   4. 检测到按键按下 (DOWN) 时, 将键值报告给 onKeyDetected
+     *   3. 解析 EV_KEY 的 evdev 码与 EV_MSC MSC_SCAN 的 HID usage
+     *   4. 经 .kl 显式转换为 Android KeyEvent 码后，才会报告给 onKeyDetected
      *
      * @param enterCode 用户指定的特定键值 (如 760), 仅监控该键值; ≤0 则监控所有键值
      * @param onCaptured 捕获到键值后的回调
@@ -862,11 +1056,15 @@ object KeyMappingManager {
         enterCode: Int = 0,
         onCaptured: ((Int) -> Unit)? = null,
         onError: ((String) -> Unit)? = null,
-        onStarted: (() -> Unit)? = null
+        onStarted: (() -> Unit)? = null,
+        /** 学习模式：捕获到首个可转换按键后立即停止监听，避免误捕获后续按键 */
+        stopAfterFirstCapture: Boolean = false,
+        /** 学习模式刚停止过监听时允许立即重启，不受 UI 防抖限制 */
+        ignoreDebounce: Boolean = false
     ) {
         // v6.10: 防抖 — 距上次操作不足 400ms 时跳过，防止快速 start/stop 导致闪烁
         val now = System.currentTimeMillis()
-        if (now - lastGeteventToggleTime < 400) {
+        if (!ignoreDebounce && now - lastGeteventToggleTime < 400) {
             Log.d(TAG, "getevent 防抖: 距上次操作不足400ms, 跳过")
             onError?.invoke("请稍后再试")
             return
@@ -879,6 +1077,12 @@ object KeyMappingManager {
             return
         }
 
+        // ★ evdev 互斥：honor_keymapd 持有 EVIOCGRAB(1) 时内核不会向 getevent 分发事件，
+        //   自学习会「检测不到任何按键」。启动底层监听前先优雅释放守护进程。
+        if (releaseEvdevDaemonIfRunning()) {
+            Log.i(TAG, "已释放 honor_keymapd 的 EVIOCGRAB，自学习 getevent 可正常接收事件")
+        }
+
         stopGeteventMonitor() // 确保之前的监听已停止
 
         // v6.10: 不在此处设置 _geteventActive=true!
@@ -886,26 +1090,8 @@ object KeyMappingManager {
         // 且旧线程清理不再能覆盖新线程的状态
         val myThread = Thread {
             var started = false // 标记是否已成功启动（设置了 _geteventActive=true）
+            var ownedProcess: Process? = null
             try {
-                // 获取所有输入设备的 event 节点列表
-                val eventDevices = getInputEventDevices()
-                if (eventDevices.isEmpty()) {
-                    Log.w(TAG, "getevent: 未找到 /dev/input/event* 设备")
-                    postToMain { onError?.invoke("未找到输入设备节点") }
-                    return@Thread // _geteventActive 仍为 false，UI 无闪烁
-                }
-
-                Log.i(TAG, "getevent 开始监听 ${eventDevices.size} 个输入设备 (enterCode=$enterCode)")
-                KeyMappingLogger.logGeteventStatus(
-                    active = true, detail = "监听 ${eventDevices.size} 个设备",
-                    enterCode = enterCode,
-                    deviceId = _currentDeviceId.value,
-                    deviceName = KeyMappingLogger.deviceNameOverride ?: "设备#${_currentDeviceId.value}",
-                )
-
-                // 构建 getevent 命令: 监控所有 event 设备
-                val cmd = arrayOf("getevent", "-l") + eventDevices.toTypedArray()
-
                 val method = Shizuku::class.java.getDeclaredMethod(
                     "newProcess",
                     Array<String>::class.java,
@@ -913,88 +1099,104 @@ object KeyMappingManager {
                     String::class.java
                 )
                 method.isAccessible = true
-                val process = method.invoke(null, cmd, null, null) as? Process
+                // ★ 统一经 EvdevStream 启动：本机 getevent 只接受单个 [device]，
+                //   无设备参数才会监控全部节点并输出设备前缀（详见 EvdevStream）
+                val startedStream = EvdevStream.start(method)
+                val process = startedStream.process
+                ownedProcess = process
                 geteventProcess = process // v6.11: 保存引用以便 stop 可强制 destroy
 
-                if (process == null) {
-                    geteventProcess = null // v6.11: 进程创建失败，清除引用
-                    Log.w(TAG, "getevent: Shizuku newProcess 返回 null")
-                    KeyMappingLogger.logGeteventStatus(
-                        active = false, detail = "Shizuku newProcess 返回 null",
-                        enterCode = enterCode,
-                        deviceId = _currentDeviceId.value,
-                        deviceName = KeyMappingLogger.deviceNameOverride ?: "设备#${_currentDeviceId.value}",
-                    )
-                    postToMain { onError?.invoke("无法启动 getevent 进程，请检查 Shizuku 是否运行") }
-                    return@Thread // _geteventActive 仍为 false，UI 无闪烁
-                }
-
                 // v6.10: 二次确认 — 此线程仍是当前活跃的监听线程
-                // 如果 stopGeteventMonitor() 已在初始化期间被调用，此线程已被废弃
                 if (geteventMonitorThread !== Thread.currentThread()) {
                     Log.d(TAG, "getevent: 线程已被废弃 (stop 在 init 期间调用)，放弃激活")
                     try { process.destroy() } catch (_: Exception) {}
                     postToMain { onError?.invoke("监听已被取消") }
-                    return@Thread // _geteventActive 仍为 false，UI 无闪烁
+                    return@Thread
                 }
 
-                // v6.10: 进程已成功创建，现在才标记为激活!
-                // 此后 UI 才会显示 "底层监听已激活"
+                Log.i(TAG, "getevent 开始监听 ${startedStream.deviceCount} 个输入设备 (enterCode=$enterCode)")
+                KeyMappingLogger.logGeteventStatus(
+                    active = true, detail = "监听 ${startedStream.deviceCount} 个设备",
+                    enterCode = enterCode,
+                    deviceId = _currentDeviceId.value,
+                    deviceName = KeyMappingLogger.deviceNameOverride ?: "设备#${_currentDeviceId.value}",
+                )
+
                 _geteventActive.value = true
                 started = true
-                postToMain { onStarted?.invoke() } // v6.11: 通知 UI 监听已成功启动
+                postToMain { onStarted?.invoke() }
 
-                val reader = BufferedReader(InputStreamReader(process.inputStream))
+                // 确保 .kl 映射已就绪后再解析 evdev 事件，避免启动瞬间漏转 OEM 键码
+                ensureKeyLayoutLoaded()
+                val reader = startedStream.stdout
+                val lineParser = KeyCodeResolver.GeteventLineParser()
 
                 try {
-                    while (_geteventActive.value) {
+                    while (_geteventActive.value && geteventMonitorThread === Thread.currentThread()) {
                         val line = reader.readLine() ?: break
-                        val parsed = parseGeteventLine(line)
-                        if (parsed != null) {
-                            val (code, isDown) = parsed
-                            if (isDown && code > 0) {
-                                Log.i(TAG, "getevent 捕获键值: $code (raw=$line)")
+                        val raw = parseGeteventRaw(line, lineParser) ?: continue
+                        if (!raw.isDown) continue
+                        val evdevCode = raw.evdevCode ?: continue
 
-                                // 如果是特定键值模式且不匹配, 跳过
-                                if (enterCode > 0 && code != enterCode) {
-                                    continue
-                                }
+                        // 关键修复: getevent 读到的是 Linux evdev 码，必须经 .kl 显式转换
+                        // 成 Android KeyEvent 码后才能进入学习系统，严禁把 Linux 码当 Android 码存库
+                        val androidRef = KeyCodeResolver.toAndroidRef(raw, linuxToAndroidMap)
+                        Log.i(TAG, "getevent 捕获: evdev=$evdevCode, hidUsage=${raw.hidUsage?.toString(16)}, android=${androidRef?.code} (raw=$line)")
 
-                                KeyMappingLogger.logGeteventCapture(
-                                    keyCode = code, rawLine = line,
-                                    enterCodeMode = enterCode > 0,
-                                    deviceId = _currentDeviceId.value,
-                                    deviceName = KeyMappingLogger.deviceNameOverride ?: "设备#${_currentDeviceId.value}",
-                                )
+                        // 如果是特定键值模式且不匹配, 跳过
+                        if (enterCode > 0 && evdevCode != enterCode && androidRef?.code != enterCode) {
+                            continue
+                        }
 
-                                // 报告给学习系统 (使用 scanCode=code, 因为 getevent 给出的是原始扫描码)
-                                onKeyDetected(code, code)
-                                onCaptured?.invoke(code)
+                        KeyMappingLogger.logGeteventCapture(
+                            keyCode = androidRef?.code ?: evdevCode, rawLine = line,
+                            enterCodeMode = enterCode > 0,
+                            deviceId = _currentDeviceId.value,
+                            deviceName = KeyMappingLogger.deviceNameOverride ?: "设备#${_currentDeviceId.value}",
+                        )
 
-                                // 如果是指定键值模式, 捕获到了就停止
-                                if (enterCode > 0) {
-                                    stopGeteventMonitor()
-                                }
-                            }
+                        if (androidRef != null) {
+                            onKeyDetected(androidRef, raw)
+                            onCaptured?.invoke(androidRef.code)
+                        } else {
+                            Log.w(TAG, "getevent evdev=$evdevCode 无 .kl → Android 映射，该键可能无法在无障碍层替换")
+                        }
+
+                        // 指定键值模式或学习模式：捕获到后可立即停止，防止后续按键串入
+                        if (enterCode > 0 || stopAfterFirstCapture) {
+                            stopGeteventMonitor()
+                            break
                         }
                     }
                 } finally {
-                    // v6.10: 在 finally 中立即清理状态，防止旧线程的清理代码
-                    // 把新线程刚设的 _geteventActive=true 拉回 false（竞态修复）
-                    _geteventActive.value = false
-                    geteventProcess = null // v6.11: 清除进程引用
-                    try { process.destroy() } catch (_: Exception) {}
+                    // ★ 线程所有权校验：只有当前仍是活跃监听线程时才清理共享状态，
+                    //   否则旧线程退出会把新线程刚置的激活态拉回 false（「启动后自动关闭」根因）
+                    if (geteventMonitorThread === Thread.currentThread()) {
+                        _geteventActive.value = false
+                    }
+                    if (geteventProcess === ownedProcess) {
+                        geteventProcess = null
+                    }
+                    EvdevStream.destroyQuietly(ownedProcess)
                     reader.close()
                 }
 
                 Log.i(TAG, "getevent 监听已结束")
+                // 非主动停止时（stdout 读到 EOF），把底层原始 stderr 透传到 UI
+                if (geteventMonitorThread === Thread.currentThread()) {
+                    val err = startedStream.latestStderr()
+                    if (err.isNotBlank()) postToMain { onError?.invoke("底层 getevent 退出：$err") }
+                }
                 // _geteventActive 已在 finally 中置为 false，不在此处再次设置
             } catch (e: Exception) {
                 Log.w(TAG, "getevent 监听异常: ${e.message}")
-                if (started) {
+                if (started && geteventMonitorThread === Thread.currentThread()) {
                     _geteventActive.value = false
                 }
-                geteventProcess = null // v6.11: 异常时清除进程引用
+                if (ownedProcess != null && geteventProcess === ownedProcess) {
+                    geteventProcess = null
+                }
+                EvdevStream.destroyQuietly(ownedProcess)
                 postToMain { onError?.invoke("监听异常: ${e.message?.take(40) ?: "未知错误"}") } // v6.11: 通知 UI
                 KeyMappingLogger.logGeteventStatus(
                     active = false, detail = "异常: ${e.message}",
@@ -1034,21 +1236,15 @@ object KeyMappingManager {
                 String::class.java
             )
             method.isAccessible = true
-            val process = method.invoke(
-                null,
-                arrayOf("sh", "-c", "ls /dev/input/event* 2>/dev/null"),
-                null, null
-            ) as? Process
-            if (process == null) {
+            val result = ShizukuProcessRunner.run(
+                method, arrayOf("sh", "-c", "ls /dev/input/event* 2>/dev/null")
+            )
+            if (!result.completed) {
                 Log.w(TAG, "getevent: Shizuku 无法创建设备枚举进程 (Binder 可能已断开)")
                 return devices
             }
 
-            val output = process.inputStream.bufferedReader().readText()
-            process.waitFor()
-            process.destroy()
-
-            output.lines()
+            result.stdout.lines()
                 .map { it.trim() }
                 .filter { it.matches(Regex("/dev/input/event\\d+")) }
                 .forEach { devices.add(it) }
@@ -1061,55 +1257,18 @@ object KeyMappingManager {
     }
 
     /**
-     * 解析 getevent -l 的一行输出, 提取 EV_KEY 事件的键值和动作
+     * 解析 getevent -l / -lt 的一行输出，提取 Linux evdev 码与 HID usage。
      *
-     * getevent -l 输出格式示例:
-     *   /dev/input/event5: EV_KEY       KEY_BACK            DOWN
-     *   /dev/input/event5: EV_KEY       02f8                DOWN
-     *   /dev/input/event5: EV_SYN       SYN_REPORT          00000000
-     *
-     * @return Pair(keyCode, isDown) 或 null (非 EV_KEY 或无法解析)
+     * 关键修复：这里返回的是 [RawKeyEvent]（evdev 命名空间），不再把 Linux 键名/十六进制
+     * 误当作 Android KeyEvent 码。转换由 [KeyCodeResolver.toAndroidRef] 显式完成。
      */
-    private fun parseGeteventLine(line: String): Pair<Int, Boolean>? {
-        // 格式: "/dev/input/eventX: EV_KEY       <name/hex>            <action>"
-        if (!line.contains("EV_KEY")) return null
-
-        try {
-            // 提取第三列: 键值名称或十六进制值
-            // 使用正则: 冒号后, EV_KEY 后, 空白分隔, 取下一列
-            val parts = line.substringAfter("EV_KEY").trim().split(Regex("\\s+"))
-            if (parts.size < 2) return null
-
-            val codeStr = parts[0]
-            val action = parts[1]
-
-            val isDown = action.equals("DOWN", ignoreCase = true)
-
-            // 尝试解析键值
-            val keyCode = try {
-                // 十六进制: 如 02f8, 00c8
-                if (codeStr.matches(Regex("[0-9a-fA-F]{4}"))) {
-                    codeStr.toInt(16)
-                } else {
-                    // 命名键值 (如 KEY_BACK): 查字典
-                    val name = if (codeStr.startsWith("KEY_")) codeStr.uppercase() else "KEYCODE_${codeStr.uppercase()}"
-                    resolveAndroidKeyCodeName(name) ?: resolveAndroidKeyCodeName(codeStr.uppercase()) ?: 0
-                }
-            } catch (_: Exception) { 0 }
-
-            if (keyCode > 0) {
-                return Pair(keyCode, isDown)
-            }
-
-            // 如果字典查不到 (如 02f8=760), 尝试十六进制二次解析
-            try {
-                val fallback = codeStr.toInt(16)
-                if (fallback > 0) return Pair(fallback, isDown)
-            } catch (_: Exception) {}
-
-        } catch (_: Exception) {}
-
-        return null
+    private fun parseGeteventRaw(line: String, parser: KeyCodeResolver.GeteventLineParser): RawKeyEvent? {
+        return try {
+            parser.parse(line)
+        } catch (e: Exception) {
+            Log.w(TAG, "解析 getevent 行失败: ${e.message}")
+            null
+        }
     }
 
     // ============ 每设备持久化操作 v6.0 ============
@@ -1255,7 +1414,7 @@ object KeyMappingManager {
     }
 
     private fun injectViaShizuku(target: Int, devId: Long, devName: String) {
-        Thread {
+        injectionExecutor.execute {
             try {
                 val method = Shizuku::class.java.getDeclaredMethod(
                     "newProcess",
@@ -1264,38 +1423,21 @@ object KeyMappingManager {
                     String::class.java
                 )
                 method.isAccessible = true
-                val process = method.invoke(
-                    null,
-                    arrayOf("input", "keyevent", target.toString()),
-                    null,
-                    null
-                ) as? java.lang.Process
-
-                if (process != null) {
-                    process.waitFor()
-                    val exitCode = process.exitValue()
-                    if (exitCode == 0) {
-                        Log.d(TAG, "Shizuku 反射注入成功: $target")
-                        KeyMappingLogger.logInjection(
-                            targetKeyCode = target, method = "Shizuku",
-                            success = true, detail = "反射注入成功(exit=$exitCode)",
-                            deviceId = devId, deviceName = devName,
-                        )
-                    } else {
-                        Log.w(TAG, "Shizuku 注入失败(exit=$exitCode): $target, 回退到无障碍")
-                        KeyMappingLogger.logInjection(
-                            targetKeyCode = target, method = "Shizuku",
-                            success = false, detail = "退出码=$exitCode, 回退到无障碍",
-                            deviceId = devId, deviceName = devName,
-                        )
-                        injectViaAccessibility(target, devId, devName)
-                    }
-                    process.destroy()
-                } else {
-                    Log.w(TAG, "Shizuku newProcess 返回 null, 回退到无障碍")
+                val result = ShizukuProcessRunner.run(method, arrayOf("input", "keyevent", target.toString()))
+                val success = result.completed && result.combined.isBlank()
+                if (success) {
+                    Log.d(TAG, "Shizuku 反射注入成功: $target")
                     KeyMappingLogger.logInjection(
                         targetKeyCode = target, method = "Shizuku",
-                        success = false, detail = "newProcess返回null, 回退到无障碍",
+                        success = true, detail = "反射注入完成",
+                        deviceId = devId, deviceName = devName,
+                    )
+                } else {
+                    val detail = result.combined.trim().take(80)
+                    Log.w(TAG, "Shizuku 注入失败($detail): $target, 回退到无障碍")
+                    KeyMappingLogger.logInjection(
+                        targetKeyCode = target, method = "Shizuku",
+                        success = false, detail = "输出异常=$detail, 回退到无障碍",
                         deviceId = devId, deviceName = devName,
                     )
                     injectViaAccessibility(target, devId, devName)
@@ -1309,7 +1451,7 @@ object KeyMappingManager {
                 )
                 injectViaAccessibility(target, devId, devName)
             }
-        }.start()
+        }
     }
 
     private fun injectViaAccessibility(target: Int, devId: Long, devName: String) {
@@ -1344,40 +1486,35 @@ object KeyMappingManager {
     }
 
     private fun injectViaShell(target: Int, devId: Long, devName: String) {
-        Thread {
+        injectionExecutor.execute {
             try {
                 val pb = ProcessBuilder("input", "keyevent", target.toString())
                     .redirectErrorStream(true)
                 val process = pb.start()
-                process.waitFor()
-                val exitCode = process.exitValue()
-                if (exitCode == 0) {
+                // 统一以 stdout/stderr EOF 判定结束（与 Shizuku 远程进程保持同一契约）
+                val output = try {
+                    BufferedReader(InputStreamReader(process.inputStream)).use { it.readText() }.trim()
+                } catch (_: Exception) { "" }
+                try { process.destroy() } catch (_: Exception) {}
+                val error = output.ifBlank { "" }
+                val failed = error.contains("Error", ignoreCase = true) ||
+                    error.contains("denied", ignoreCase = true) ||
+                    error.contains("not found", ignoreCase = true)
+                if (!failed) {
                     Log.d(TAG, "Shell 注入成功: $target")
                     KeyMappingLogger.logInjection(
                         targetKeyCode = target, method = "Shell(input keyevent)",
-                        success = true, detail = "Shell注入成功(exit=$exitCode)",
+                        success = true, detail = "Shell注入完成",
                         deviceId = devId, deviceName = devName,
                     )
                 } else {
-                    try {
-                        val reader = BufferedReader(InputStreamReader(process.inputStream))
-                        val error = reader.readText()
-                        Log.w(TAG, "Shell 注入失败(exit=$exitCode): $error")
-                        KeyMappingLogger.logInjection(
-                            targetKeyCode = target, method = "Shell(input keyevent)",
-                            success = false, detail = "退出码=$exitCode, 错误=$error",
-                            deviceId = devId, deviceName = devName,
-                        )
-                    } catch (_: Exception) {
-                        Log.w(TAG, "Shell 注入失败(exit=$exitCode): $target")
-                        KeyMappingLogger.logInjection(
-                            targetKeyCode = target, method = "Shell(input keyevent)",
-                            success = false, detail = "退出码=$exitCode",
-                            deviceId = devId, deviceName = devName,
-                        )
-                    }
+                    Log.w(TAG, "Shell 注入失败: $error")
+                    KeyMappingLogger.logInjection(
+                        targetKeyCode = target, method = "Shell(input keyevent)",
+                        success = false, detail = "错误=${error.take(80)}",
+                        deviceId = devId, deviceName = devName,
+                    )
                 }
-                process.destroy()
             } catch (e: Exception) {
                 Log.w(TAG, "Shell 注入异常: ${e.message}")
                 KeyMappingLogger.logInjection(
@@ -1386,7 +1523,7 @@ object KeyMappingManager {
                     deviceId = devId, deviceName = devName,
                 )
             }
-        }.start()
+        }
     }
 
     fun matchGlobalAction(code: Int): Int {
@@ -1404,12 +1541,10 @@ object KeyMappingManager {
 
     // ============ 防抖 ============
 
-    fun shouldDebounce(): Boolean {
-        val now = System.currentTimeMillis()
-        if (now - lastTriggerTime < DEBOUNCE_MS) return true
-        lastTriggerTime = now
-        return false
-    }
+    /** 按源键维度防抖：不同映射键互不干扰，同一键在窗口内只触发一次。 */
+    fun shouldDebounce(sourceKey: Int): Boolean = keyDebounce.shouldDebounce(sourceKey)
+
+    fun resetDebounce() = keyDebounce.reset()
 
     // ============ 辅助工具 ============
 
@@ -1447,6 +1582,18 @@ object KeyMappingManager {
      * 加载系统 .kl 文件，构建 Linux→Android 键值映射
      * 通过 Shizuku Shell 或直接文件读取
      */
+    /** 同步等待 .kl 映射加载完成（最多 3 秒），供 getevent 监听和手动解析使用 */
+    private fun ensureKeyLayoutLoaded() {
+        if (!keyLayoutLoaded) {
+            loadKeyLayoutMappings()
+            var waited = 0
+            while (!keyLayoutLoaded && waited < 3000) {
+                Thread.sleep(100)
+                waited += 100
+            }
+        }
+    }
+
     fun loadKeyLayoutMappings() {
         if (keyLayoutLoaded && linuxToAndroidMap.isNotEmpty()) return
         Thread {
@@ -1479,19 +1626,11 @@ object KeyMappingManager {
                     String::class.java
                 )
                 method.isAccessible = true
-                val process = method.invoke(
-                    null,
-                    arrayOf("sh", "-c", "cat ${path}*.kl 2>/dev/null"),
-                    null, null
-                ) as? Process ?: continue
-
-                val reader = BufferedReader(InputStreamReader(process.inputStream))
-                val content = reader.readText()
-                process.waitFor()
-                process.destroy()
-
-                if (content.isNotBlank()) {
-                    parseKlContent(content)
+                val result = ShizukuProcessRunner.run(
+                    method, arrayOf("sh", "-c", "cat ${path}*.kl 2>/dev/null")
+                )
+                if (result.stdout.isNotBlank()) {
+                    parseKlContent(result.stdout)
                 }
             } catch (_: Exception) { /* 该路径不可读，继续下一个 */ }
         }
@@ -1520,17 +1659,14 @@ object KeyMappingManager {
      * 例: key 760   F1
      */
     private fun parseKlContent(content: String) {
-        val linePattern = Regex("""^\s*key\s+(\d+)\s+(\w+)\s*""", RegexOption.MULTILINE)
-        linePattern.findAll(content).forEach { match ->
-            val linuxCode = match.groupValues[1].toIntOrNull() ?: return@forEach
-            val androidName = "KEYCODE_" + match.groupValues[2].uppercase()
-
-            // 查找 Android 键值名称对应的数值
-            val androidCode = resolveAndroidKeyCodeName(androidName)
-                ?: resolveAndroidKeyCodeName(match.groupValues[2].uppercase())
-                ?: return@forEach
-
-            if (androidCode > 0 && linuxCode > 0 && androidCode != linuxCode) {
+        // 关键修复: 使用设备 framework 的 KeyCodeFromString 解析 OEM 键名
+        // （HONOR_SEARCH / NOTEPAD / APP1 / APP2 / VOICE_INPUT 等），
+        // 旧实现只反射编译期 SDK 的 KeyEvent 常量，恰好把这批键全部跳过
+        val parsed = KeyCodeResolver.parseKeyLayout(content) { name ->
+            resolveAndroidKeyCodeName(name)
+        }
+        parsed.forEach { (linuxCode, androidCode) ->
+            if (androidCode != linuxCode) {
                 linuxToAndroidMap[linuxCode] = androidCode
                 androidToLinuxMap[androidCode] = linuxCode
             }
@@ -1538,13 +1674,16 @@ object KeyMappingManager {
     }
 
     /**
-     * 将 Android 键值名称解析为数值
-     * 例: "KEYCODE_F1" → 131
+     * 将 Android 键值名称解析为数值（仅 Android KeyEvent 命名空间）
+     * 例: "KEYCODE_F1" → 131、"KEYCODE_HONOR_SEARCH" → 760
      */
     private fun resolveAndroidKeyCodeName(name: String): Int? {
-        // 先查内置字典
+        // 1. 内置 + 运行时扫描出的 Android 字典（已与 Linux 字典隔离）
         allNamesToCode[name]?.let { return it }
-        // 反射 KeyEvent 类
+        // 2. 设备 framework 的原生解析（覆盖 OEM 扩展键名）
+        val fromSystem = KeyEvent.keyCodeFromString(name)
+        if (fromSystem > 0) return fromSystem
+        // 3. 反射设备 KeyEvent 类的静态常量
         try {
             val field = KeyEvent::class.java.getDeclaredField(name)
             return field.getInt(null)
@@ -1564,8 +1703,8 @@ object KeyMappingManager {
      * @return 对应的 Android KeyCode，解析失败返回 null
      */
     fun resolveLinuxKeyCode(suspectedLinuxCode: Int): ResolvedKeyCode? {
-        // 已知的 Android 键值（≤284）直接返回，无需解析
-        if (suspectedLinuxCode in 1..284 && isKnownKeyCode(suspectedLinuxCode)) return null
+        // 已知的 Android 键值（含 OEM 745–763）无需做 Linux 转换
+        if (isKnownKeyCode(suspectedLinuxCode)) return null
 
         // 1. 运行时学习模式建立的映射
         linuxToAndroidMap[suspectedLinuxCode]?.let { androidCode ->
@@ -1574,15 +1713,7 @@ object KeyMappingManager {
         }
 
         // 2. 确保 .kl 文件已加载
-        if (!keyLayoutLoaded) {
-            loadKeyLayoutMappings()
-            // 同步等待最多 3 秒
-            var waited = 0
-            while (!keyLayoutLoaded && waited < 3000) {
-                Thread.sleep(100)
-                waited += 100
-            }
-        }
+        ensureKeyLayoutLoaded()
 
         // 3. .kl 文件映射
         linuxToAndroidMap[suspectedLinuxCode]?.let { androidCode ->
@@ -1637,5 +1768,51 @@ object KeyMappingManager {
         }.filter { it.code !in builtinCodes }
 
         return builtin + customEntries
+    }
+
+    /**
+     * 荣耀磁吸键盘 / 触控板 OEM 特殊按键列表（Android KeyEvent 命名空间）。
+     * 键值取自本机 framework.jar 的 KeyEvent 常量与
+     * /system/usr/keylayout/Vendor_09c6_Product_0511.kl 实测映射，
+     * 供用户直接点选，避免手输或依赖无障碍学习（这批键无法被无障碍捕获）。
+     */
+    fun getHonorSpecialKeyCodes(): List<KeyCodeOption> = listOf(
+        KeyCodeOption(745, "语音输入法唤醒", "KEYCODE_VOICE_INPUT · evdev 230 · HID 000c0079"),
+        KeyCodeOption(758, "麦克风开启/关闭", "KEYCODE_MIC_MUTE · evdev 176"),
+        KeyCodeOption(759, "前置摄像头开启/关闭", "KEYCODE_CAMERA_FRONT · evdev 579 · HID 000c019f"),
+        KeyCodeOption(760, "问号 / 荣耀搜索", "KEYCODE_HONOR_SEARCH · evdev 608 · HID 000c02c7"),
+        KeyCodeOption(761, "打开笔记", "KEYCODE_NOTEPAD · evdev 609 · HID 000c02c8"),
+        KeyCodeOption(762, "打开应用1（可自选）", "KEYCODE_APP1 · evdev 610 · HID 000c02c9"),
+        KeyCodeOption(763, "打开应用2（可自选）", "KEYCODE_APP2 · evdev 611 · HID 000c02ca"),
+        KeyCodeOption(746, "输入法动作", "KEYCODE_INPUTMETHOD_ACTION"),
+        KeyCodeOption(756, "录屏", "KEYCODE_SCREEN_RECORD · evdev 576"),
+        KeyCodeOption(757, "禁用/开启触摸板", "KEYCODE_TOUCHPAD · evdev 577"),
+        KeyCodeOption(764, "触摸板状态", "KEYCODE_TOUCHPAD_REMIND"),
+        KeyCodeOption(765, "锁屏", "KEYCODE_SCREEN_OFF · evdev 422"),
+        KeyCodeOption(623, "触控板亮度+", "KEYCODE_TOUCHPAD_BRIGHTNESS_UP · evdev 232"),
+        KeyCodeOption(624, "触控板亮度-", "KEYCODE_TOUCHPAD_BRIGHTNESS_DOWN · evdev 231"),
+        KeyCodeOption(625, "触控板音量+", "KEYCODE_TOUCHPAD_VOLUME_UP · evdev 234"),
+        KeyCodeOption(626, "触控板音量-", "KEYCODE_TOUCHPAD_VOLUME_DOWN · evdev 233"),
+        KeyCodeOption(117, "左 Win / Command", "KEYCODE_META_LEFT · evdev 125"),
+        KeyCodeOption(755, "手写笔双击", "KEYCODE_STYLUS_DOUBLE_CLICK · evdev 240"),
+        KeyCodeOption(707, "屏幕翻转", "KEYCODE_SCREEN_FLIP · evdev 250"),
+        KeyCodeOption(716, "单次触控", "KEYCODE_SINGLE_TOUCH · evdev 251"),
+    )
+
+    /**
+     * 运行时完整 Android KeyEvent 常量表（含设备 framework 反射出的全部 OEM 扩展）。
+     * 供 UI 搜索与点选；中文友好标签优先，其余回退到常量名。
+     * 注意：仅 Android KeyEvent 命名空间，不含 Linux evdev / HID 码。
+     */
+    fun getAllRuntimeKeyCodeOptions(): List<KeyCodeOption> {
+        val friendly = (getCommonKeyCodes() + getHonorSpecialKeyCodes()).associateBy { it.code }
+        return allCodesToName.toSortedMap().map { (code, name) ->
+            val f = friendly[code]
+            KeyCodeOption(
+                code = code,
+                label = f?.label ?: name.removePrefix("KEYCODE_").replace('_', ' '),
+                description = f?.description ?: name
+            )
+        }
     }
 }

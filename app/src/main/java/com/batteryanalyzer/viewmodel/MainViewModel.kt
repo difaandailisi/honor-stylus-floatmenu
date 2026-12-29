@@ -242,19 +242,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         // 当时间窗口变化时，重新加载功耗分析
         viewModelScope.launch {
-            _powerWindowMs.collect { _ ->
+            // 首次发射时 _selectedDeviceId 收集器已完成全量加载，跳过避免重复扫表
+            _powerWindowMs.drop(1).distinctUntilChanged().collect { _ ->
                 val id = _selectedDeviceId.value
                 if (id > 0) loadPowerAnalysis(id)
             }
         }
 
-        // 当 BLE 连接状态变化时，同步到数据库
+        // 当 BLE 连接状态变化时，按实际连接 MAC 同步到数据库（而非当前选中设备 ID）
         viewModelScope.launch {
+            var lastKnownMac: String? = null
             connectionState.collect { state ->
                 val connected = state == ConnectionState.CONNECTED
-                val currentId = _selectedDeviceId.value
-                if (currentId > 0) {
-                    repository.updateConnectionStatus(currentId, connected)
+                val mac = bleManager.connectedDeviceMac.value
+                if (!mac.isNullOrBlank()) lastKnownMac = mac
+                val targetMac = mac ?: lastKnownMac
+                val targetId = if (!targetMac.isNullOrBlank()) {
+                    repository.getDeviceByMac(targetMac)?.id
+                } else {
+                    _selectedDeviceId.value.takeIf { it > 0 }
+                }
+                if (targetId != null && targetId > 0) {
+                    repository.updateConnectionStatus(targetId, connected)
                 }
             }
         }
@@ -331,10 +340,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             Log.w("MainViewModel", "跳过自动重连：已有连接操作进行中")
                         }
                     }
-                    loadAnalysis(savedId)
-                    loadPowerAnalysis(savedId)
-                    loadLongTermAnalysis(savedId)
-                    loadCurveData()
+                    // 分析加载统一由 _selectedDeviceId 收集器负责，避免启动三重全量扫表
                 }
             }
         }

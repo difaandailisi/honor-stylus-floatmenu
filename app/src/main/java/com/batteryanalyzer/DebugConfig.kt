@@ -14,10 +14,12 @@ object DebugConfig {
 
     /**
      * 控制 KeyMappingLogger 是否写入 "获取键值.txt"
-     * 关闭后日志文件不会增长，但内存中的数据库操作不受影响
+     * 诊断期默认开启：用于确认 745 等 OEM 键是否真正到达无障碍服务
+     * （V+ 的 KeyboardAccessibilityService 排在前面，可能抢先消费）。
+     * 日志为 200ms 批量异步落盘 + 5MB 自动轮转，不阻塞按键热路径。
      */
     @Volatile
-    var keyMappingLog: Boolean = false
+    var keyMappingLog: Boolean = true
 
     /**
      * 控制 CrashExitMonitor 是否写入 "回退BUG.txt"

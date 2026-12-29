@@ -2,7 +2,6 @@ package com.batteryanalyzer.ui.screens
 
 import android.app.Activity
 import android.content.ContextWrapper
-import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,6 +26,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.batteryanalyzer.LocalAppColors
+import com.batteryanalyzer.data.PreferencesManager
 import com.batteryanalyzer.keymap.KeyMappingManager
 import com.batteryanalyzer.ui.theme.*
 import com.batteryanalyzer.viewmodel.MainViewModel
@@ -57,11 +57,12 @@ fun SettingsScreen(
     // 进入设置页时刷新一次无障碍/注入状态，避免使用过期缓存
     LaunchedEffect(Unit) { KeyMappingManager.refreshPermissionsStatus(context) }
 
-    // v8: 数据备份与恢复（仅手写笔，SAF 文件；无需存储权限，跨重装可用）
+    // v9: 全量配置备份与恢复（手写笔+电量记录+键值映射+偏好，SAF 文件；跨重装可用）
     val allDevices by viewModel.allDevices.collectAsState()
     val penCount = allDevices.count { it.isHandwritingPen }
     var backupMsg by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val prefs = remember(context.applicationContext) { PreferencesManager(context.applicationContext) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -73,7 +74,7 @@ fun SettingsScreen(
                 context.contentResolver.openOutputStream(uri)?.use { os ->
                     os.write(json.toByteArray(Charsets.UTF_8))
                 }
-                backupMsg = "备份成功（${penCount} 个手写笔）"
+                backupMsg = "备份成功（${penCount} 个手写笔 + 键值映射与偏好）"
             } catch (e: Exception) {
                 backupMsg = "备份失败：${e.message}"
             }
@@ -88,7 +89,7 @@ fun SettingsScreen(
             try {
                 val json = context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
                 val n = viewModel.importBackup(json)
-                backupMsg = if (n > 0) "已恢复 $n 个手写笔设备" else "未找到可恢复的手写笔"
+                backupMsg = if (n > 0) "已恢复 $n 个手写笔设备（含键值映射与偏好）" else "未找到可恢复的手写笔"
             } catch (e: Exception) {
                 backupMsg = "恢复失败：${e.message}"
             }
@@ -229,55 +230,6 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // ===== 分享与反馈 =====
-            Card(
-                colors = CardDefaults.cardColors(containerColor = colors.card),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Share, null, tint = PrimaryBlue)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("分享应用", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        "将本应用分享给朋友，一起使用蓝牙电量分析",
-                        fontSize = 13.sp, color = colors.textSecondary
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Button(
-                        onClick = {
-                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, "蓝牙电量分析 - BT Battery Analyzer")
-                                putExtra(
-                                    Intent.EXTRA_TEXT,
-                                    "推荐一款蓝牙电量分析工具！\n\n" +
-                                    "✨ 功能亮点：\n" +
-                                    "• 支持手写笔/蓝牙耳机/手表等多种设备\n" +
-                                    "• 实时电量监控 + 桌面小组件 + 悬浮窗\n" +
-                                    "• 充放电分析 + 电池健康度评估\n" +
-                                    "• 多维度时间曲线 (分钟/天/月/年)\n" +
-                                    "• 多通道电量支持 (左耳/右耳/充电仓)\n\n" +
-                                    "📱 适用于安卓 8.0+\n" +
-                                    "🔗 Google Play / 应用商店搜索「蓝牙电量分析」"
-                                )
-                            }
-                            context.startActivity(Intent.createChooser(shareIntent, "分享应用"))
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
-                    ) {
-                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("分享给朋友")
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
             // ===== 权限与注入状态（键值映射 + 华为手写笔模拟 共用的唯一入口） =====
             Card(
                 colors = CardDefaults.cardColors(
@@ -370,149 +322,34 @@ fun SettingsScreen(
                         Column {
                             Text("蓝牙电量分析", fontWeight = FontWeight.Bold,
                                 fontSize = 20.sp, color = PrimaryBlue)
-                            Text("v2.5.1", fontSize = 14.sp, color = colors.textSecondary)
+                            Text("v3.0", fontSize = 14.sp, color = colors.textSecondary)
                         }
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text("作者：爱吃丝绒蛋糕", fontSize = 12.sp, color = colors.textSecondary)
-                    Spacer(modifier = Modifier.height(12.dp))
-                    HorizontalDivider(color = PrimaryBlue.copy(alpha = 0.2f))
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text("功能介绍", fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.sp, modifier = Modifier.fillMaxWidth(),
-                        color = colors.textPrimary)
                     Spacer(modifier = Modifier.height(8.dp))
-                    FeatureItem("🔍", "BLE 蓝牙扫描与连接", "支持手写笔、蓝牙耳机、手表等多种蓝牙设备识别")
-                    FeatureItem("📊", "实时电量监控", "通过蓝牙 GATT 读取电量百分比，订阅通知实时更新")
-                    FeatureItem("🔋", "智能充放电分析", "自动识别充电/耗电会话，记录曲线和统计")
-                    FeatureItem("❤️", "电池健康度评估", "基于实际充入容量与理论容量对比评估衰减")
-                    FeatureItem("📈", "数据可视化", "电量曲线图、环形电量环、周期统计报表")
-                    FeatureItem("🔔", "充电/低电量提醒", "全局提醒阈值设置，通知栏 + 悬浮窗双通道提醒")
-                    FeatureItem("🔄", "多设备切换", "保存多个设备自由切换，各自独立统计数据")
-                    FeatureItem("🧩", "桌面小组件", "深色/浅色主题，实时显示选中设备电量")
-                    FeatureItem("💬", "电量悬浮窗", "屏幕右上角悬浮显示，长按关闭")
-                    FeatureItem("📱", "后台实时监控", "前台服务持续监听，记录完整数据")
-                    FeatureItem("⌨️", "键值映射", "手写笔/蓝牙键盘按键拦截与重映射（所需权限见上方「权限与注入状态」）")
-                    FeatureItem("✍️", "华为手写笔模拟", "荣耀体系悬浮菜单模拟，三种模式：A 假装有笔 / B 真笔跟随磁吸 / C 强制悬浮菜单")
-                    FeatureItem("🔬", "系统读数交叉校验", "读取荣耀系统 honor_bt_pencil_* 键值，与自研 BLE 解析结果比对，发现协议解析偏差")
-                    FeatureItem("♻️", "恢复原始状态", "一键清除 CONNECT / 状态机 / 型号等键值残留，并支持解除蓝牙配对")
+                    TextButton(onClick = { scope.launch { prefs.setOnboardingCompleted(false) } }) {
+                        Text("重新查看新手引导", fontSize = 11.sp, color = PrimaryBlue)
+                    }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-                    // ===== 更新日志 =====
-                    HorizontalDivider(color = PrimaryBlue.copy(alpha = 0.2f))
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text("📋 更新日志", fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.sp, modifier = Modifier.fillMaxWidth(),
-                        color = colors.textPrimary)
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    ChangelogItem("v2.5.1 (2026-11)", listOf(
-                        "✨ 手写笔模拟页顶部新增「悬浮菜单是否开启」实时状态检测（显示中 / 未显示 / 本机不支持）",
-                        "✨ 新增数据备份与恢复：手写笔容量、备注与原始电量记录可导出为文件，重装或误删后一键恢复",
-                        "✨ 新增「手写笔」标记开关，备份、滚动压缩、非破坏取消配对均以此为范围",
-                        "✨ 电量记录 3 个月滚动压缩，压缩前保存健康度快照，历史数据不再无限膨胀",
-                        "🐛 修复停止 / 彻底恢复后假笔状态仍残留：清理前先等待模拟任务真正结束，避免旧的 conn=2 写入晚于清理落盘",
-                        "🐛 修复 A 模式与 C 模式来回切换后 conn 被错误还原、假笔状态互相污染",
-                        "🔧 清完残留键值后二次回读，被系统笔服务重写回「有笔」的键自动补写中性值",
-                        "🔧 所有键值写入改为「写后回读校验」，清理结果如实提示实际清理数量与未生效的键",
-                        "🔧 移除设置页「赞赏支持」模块及微信收款码图片"
-                    ))
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    ChangelogItem("v2.5.0 (2026-07)", listOf(
-                        "✨ 新增「华为手写笔模拟」底栏页面：A 假装有笔 / B 真笔跟随 / C 强制悬浮菜单 三种模式",
-                        "✨ A 假装有笔：写入 connection_state=2 让系统认定有笔，完全不需要笔也能出悬浮菜单",
-                        "✨ B 真笔跟随：磁吸充电隐藏菜单、取下显示；判定改用 App 自身 BLE 连接，杜绝假笔状态自污染",
-                        "✨ C 强制悬浮菜单：只驱动菜单状态机，不写任何笔身份键，零残留（实测 conn=0 时无效并明确提示）",
-                        "✨ 恢复原始状态：一键清除 CONNECT/状态机/型号等键值残留，并支持解除蓝牙配对",
-                        "✨ 系统读数交叉校验：读取荣耀 honor_bt_pencil_* 与 BLE 解析值比对，仪表盘展示分歧",
-                        "✨ 硬件身份识别：VID/PID 白名单自动判定荣耀手写笔并补全型号（CD52 / Magic-Pencil 3）",
-                        "✨ 设备画像补全：用系统型号与硬件 VID/PID 自动填充型号与手写笔标记",
-                        "🔧 无障碍服务、Shizuku 授权、注入方式状态统一收纳到「设置 → 权限与注入状态」",
-                        "🔧 键值映射与手写笔模拟页不再重复展示权限/注入状态，全部改到设置页统一管理",
-                        "🔧 停止逻辑改为还原启动前快照，三个模式行为一致"
-                    ))
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    ChangelogItem("v2.3.0 (2026-05)", listOf(
-                        "✨ 键值映射支持非蓝牙输入设备（键盘/鼠标/2.4G/手柄等）",
-                        "✨ 键值映射页面顶部新增设备选择栏 + 刷新按钮，一键扫描输入设备",
-                        "✨ 每设备独立键值映射：BLE设备按MAC区分，输入设备按名称区分",
-                        "✨ 输入设备自动通过 InputManager API 发现，无需蓝牙配对",
-                        "✨ 输入设备不支持修改备注，仅以原始设备名为标识",
-                        "🔧 DeviceInfo 新增 deviceType 字段，数据库迁移 v4→v5"
-                    ))
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    ChangelogItem("v2.2.1 (2026-05)", listOf(
-                        "🐛 修复设备名称回归：连接后\"未知设备\"无法自动更新为真实名称",
-                        "🐛 修复键值映射文字消失：切换设备或退后台后配置文字丢失",
-                        "✨ 键值映射改用全局设备切换按钮，移除页面内设备选择卡片",
-                        "✨ Shizuku 权限请求独立卡片，移至无障碍服务下方，一键请求授权",
-                        "🎨 移除圆球编号标题 UI，替换为简洁文本标题，整体视觉优化",
-                        "🎨 当前启用映射状态面板置于顶部醒目位置展示",
-                        "🔧 v4.1 新增 resolvedDeviceName 流，连接后自动修正设备名称"
-                    ))
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    ChangelogItem("v2.2.0 (2026-05)", listOf(
-                        "✨ 键值映射每设备独立配置：支持以MAC地址/备注/名称区分设备",
-                        "✨ 双「自动学习」按钮：原始键值和目标键值可分别独立学习",
-                        "✨ 动态键值字典：未知键值自动弹窗录入数据库，支持英文标点/数字/符号",
-                        "✨ 启用锁定开关：确认启用后防止误触修改映射配置",
-                        "✨ 设备备注同步：设置中修改设备备注后，键值映射页实时更新",
-                        "🔧 内置键值字典扩展至200+：覆盖英文标点符号、数字键、功能键等",
-                        "🔧 优化Shizuku 13.x API兼容性（反射调用newProcess）"
-                    ))
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    ChangelogItem("v2.1.0 (2026-01)", listOf(
-                        "✨ 新增键值映射功能：手写笔硬件按键拦截与重映射",
-                        "✨ 三层注入管道：Shizuku / 无障碍服务 GlobalAction / Shell 自动回退",
-                        "✨ 自动学习模式：按下手写笔按钮自动识别键值",
-                        "✨ 常用键值选择器：内置19个常用键值一键选取",
-                        "🔧 优化数据库查询：聚合缓存减少重复全表扫描"
-                    ))
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    ChangelogItem("v2.0.0 (2025-12)", listOf(
-                        "✨ 多通道电量支持：左耳/右耳/充电仓独立显示",
-                        "✨ 短时功耗分析：分钟级功耗曲线与统计",
-                        "✨ 长时电量分析：完整充放电循环识别与健康度评估",
-                        "✨ 时间维度聚合：分钟/天/月/年级别曲线切换",
-                        "🔧 每设备独立提醒阈值：充电/低电量阈值按设备分别设置"
-                    ))
-
-                    ChangelogItem("v1.x (2025)", listOf(
-                        "✨ 初始版本：BLE蓝牙扫描、设备连接、电量监控",
-                        "✨ 设备备注名、序列号自动获取、容量智能检测",
-                        "✨ 桌面小组件、电量悬浮窗、通知提醒",
-                        "🐛 修复连接状态同步、自动重连等问题"
-                    ))
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    // v8: 数据备份与恢复（仅手写笔，SAF 文件，跨重装可用）
+            // v9: 全量配置备份与恢复（手写笔+电量+键值映射+偏好，SAF 文件，跨重装可用）
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(containerColor = colors.card),
                         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
-                            Text("💾 数据备份与恢复",
+                            Text("💾 全量配置备份与恢复",
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 15.sp, color = colors.textPrimary)
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                "仅对手写笔生效。可将电池容量、备注与原始电量记录导出为文件（存到下载目录等），" +
-                                "重装 App 或误删设备后通过该文件恢复。系统/软件取消配对不会丢失数据，无需备份。",
+                                "导出手写笔设备、电量记录、键值映射、自定义键码与偏好设置；" +
+                                "卸载重装或误删后可用该文件一键恢复（卸载时系统会提示是否保留数据）。",
                                 fontSize = 11.sp, color = colors.textSecondary, lineHeight = 16.sp
                             )
                             Spacer(Modifier.height(10.dp))
@@ -524,6 +361,34 @@ fun SettingsScreen(
                                     Text("导入恢复")
                                 }
                             }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    // 实体键盘连接时唤出软键盘
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = colors.card),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text("⌨️ 实体键盘下唤出软键盘",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp, color = colors.textPrimary)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "系统开关 show_ime_with_hard_keyboard 当前为「${if (com.batteryanalyzer.keymap.SoftKeyboardHelper.isSystemOptionEnabled(context)) "已开启" else "未开启"}」。" +
+                                    "要把某个按键映射成「弹出软键盘」，请到「键值映射」页选中设备后点「⚡ 一键配置：745 语音键 → 弹出软键盘」，" +
+                                    "或在映射卡片「触发动作」选「⌨️ 弹出软键盘」并打开锁定开关（仅实体/蓝牙键盘连接时生效）。" +
+                                    "760（? / 荣耀搜索）被系统层消费，无法作为触发键。",
+                                fontSize = 11.sp, color = colors.textSecondary, lineHeight = 16.sp
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = { backupMsg = com.batteryanalyzer.keymap.SoftKeyboardHelper.show(context) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("唤出软键盘") }
                         }
                     }
 
@@ -599,7 +464,7 @@ fun SettingsScreen(
                         "⚠️ 不同手机品牌设置路径略有差异（小米/华为/OPPO/vivo等），" +
                         "部分品牌需在「安全中心」或「手机管家」中额外设置。\n" +
                         "自启动按钮会尝试匹配当前设备厂商的专属入口，如无法匹配将打开通用应用详情页。",
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         color = colors.textSecondary.copy(alpha = 0.7f),
                         lineHeight = 15.sp
                     )
@@ -632,7 +497,7 @@ fun SettingsScreen(
                         "• 使用本软件造成的任何直接或间接损失，作者不承担法律责任\n" +
                         "• 本软件为免费开源项目，不提供商业级技术支持保障\n" +
                         "• 用户应自行承担因使用本应用而产生的设备兼容性问题",
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         color = colors.textSecondary,
                         lineHeight = 15.sp
                     )
@@ -642,30 +507,13 @@ fun SettingsScreen(
                     // 版权信息
                     Text(
                         "© 2026 蓝牙电量分析 - 作者：爱吃丝绒蛋糕",
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         color = colors.textSecondary.copy(alpha = 0.5f),
                         modifier = Modifier.fillMaxWidth(),
                         textAlign = TextAlign.Center
                     )
-                }
-            }
 
             Spacer(modifier = Modifier.height(24.dp))
-        }
-    }
-}
-
-@Composable
-fun FeatureItem(emoji: String, title: String, desc: String) {
-    val colors = LocalAppColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        verticalAlignment = Alignment.Top
-    ) {
-        Text(emoji, fontSize = 14.sp, modifier = Modifier.width(24.dp))
-        Column {
-            Text(title, fontWeight = FontWeight.Medium, fontSize = 13.sp, color = colors.textPrimary)
-            Text(desc, fontSize = 11.sp, color = colors.textSecondary, lineHeight = 16.sp)
         }
     }
 }
@@ -675,19 +523,6 @@ private fun android.content.Context.asActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.asActivity()
     else -> null
-}
-
-@Composable
-fun ChangelogItem(version: String, items: List<String>) {
-    val colors = LocalAppColors.current
-    Column(modifier = Modifier.padding(vertical = 4.dp)) {
-        Text(version, fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
-            color = PrimaryBlue)
-        items.forEach { item ->
-            Text(item, fontSize = 11.sp, color = colors.textSecondary,
-                lineHeight = 15.sp, modifier = Modifier.padding(start = 8.dp, top = 2.dp))
-        }
-    }
 }
 
 // ============ v5.1: 控制中心区域 ============
@@ -833,7 +668,7 @@ fun ControlCenterSection(
                                 )
                                 Text(
                                     if (device.isInputDevice) "输入" else "BLE",
-                                    fontSize = 10.sp,
+                                    fontSize = 11.sp,
                                     color = colors.textSecondary.copy(alpha = 0.6f)
                                 )
                                 if (isSelected) {
@@ -921,28 +756,28 @@ fun DeviceThresholdCard(
             ) {
                 if (device.isBleDevice) {
                     Text("MAC: ${device.macAddress}",
-                        fontSize = 9.sp, color = colors.textSecondary.copy(alpha = 0.7f),
+                        fontSize = 11.sp, color = colors.textSecondary.copy(alpha = 0.7f),
                         fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                         modifier = Modifier.weight(1f))
                     if (device.serialNumber.isNotBlank()) {
                         Text("SN: ${device.serialNumber}",
-                            fontSize = 9.sp, color = colors.textSecondary.copy(alpha = 0.7f),
+                            fontSize = 11.sp, color = colors.textSecondary.copy(alpha = 0.7f),
                             fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
                     } else {
                         Text("SN: --",
-                            fontSize = 9.sp, color = colors.textSecondary.copy(alpha = 0.4f))
+                            fontSize = 11.sp, color = colors.textSecondary.copy(alpha = 0.4f))
                     }
                 } else {
                     // 输入设备显示类型信息
                     Text("类型: ${device.modelName.ifBlank { "输入设备" }}",
-                        fontSize = 9.sp, color = colors.textSecondary.copy(alpha = 0.7f),
+                        fontSize = 11.sp, color = colors.textSecondary.copy(alpha = 0.7f),
                         modifier = Modifier.weight(1f))
                     Surface(
                         shape = RoundedCornerShape(4.dp),
                         color = DischargingOrange.copy(alpha = 0.15f)
                     ) {
                         Text("输入设备",
-                            fontSize = 9.sp, fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp, fontWeight = FontWeight.Bold,
                             color = DischargingOrange,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
                     }
@@ -967,7 +802,7 @@ fun DeviceThresholdCard(
                     Text("设备备注名", fontWeight = FontWeight.Medium, fontSize = 13.sp, color = colors.textPrimary)
                     if (!device.isRemarkEditable) {
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("(输入设备不支持备注)", fontSize = 10.sp, color = colors.textSecondary.copy(alpha = 0.6f))
+                        Text("(输入设备不支持备注)", fontSize = 11.sp, color = colors.textSecondary.copy(alpha = 0.6f))
                     }
                     if (showRemarkSaved) {
                         Spacer(modifier = Modifier.width(6.dp))
@@ -983,7 +818,7 @@ fun DeviceThresholdCard(
                             showRemarkSaved = false
                         }
                     },
-                    label = { Text("留空则使用原始名称「${device.name}」", fontSize = 10.sp) },
+                    label = { Text("留空则使用原始名称「${device.name}」", fontSize = 11.sp) },
                     singleLine = true,
                     enabled = device.isRemarkEditable,
                     textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp),
@@ -1106,9 +941,9 @@ fun DeviceThresholdCard(
                     )
                 )
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("50%", fontSize = 10.sp, color = colors.textSecondary)
+                    Text("50%", fontSize = 11.sp, color = colors.textSecondary)
                     Text("当前: $chargeLevel%", fontWeight = FontWeight.Medium, color = ChargingGreen, fontSize = 12.sp)
-                    Text("100%", fontSize = 10.sp, color = colors.textSecondary)
+                    Text("100%", fontSize = 11.sp, color = colors.textSecondary)
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))
@@ -1140,9 +975,9 @@ fun DeviceThresholdCard(
                     )
                 )
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("0%", fontSize = 10.sp, color = colors.textSecondary)
+                    Text("0%", fontSize = 11.sp, color = colors.textSecondary)
                     Text("当前: $lowLevel%", fontWeight = FontWeight.Medium, color = LowBatteryRed, fontSize = 12.sp)
-                    Text("48%", fontSize = 10.sp, color = colors.textSecondary)
+                    Text("48%", fontSize = 11.sp, color = colors.textSecondary)
                 }
             }
         }

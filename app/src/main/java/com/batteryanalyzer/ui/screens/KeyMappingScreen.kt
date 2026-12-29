@@ -5,10 +5,10 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -33,6 +33,7 @@ import com.batteryanalyzer.keymap.KeyMappingLogger
 import com.batteryanalyzer.keymap.KeyMappingManager
 import com.batteryanalyzer.keymap.KeyMappingManager.InjectionMethod
 import com.batteryanalyzer.keymap.KeyMappingManager.LearnTarget
+import com.batteryanalyzer.keymap.SoftKeyboardHelper
 import com.batteryanalyzer.model.DeviceInfo
 import com.batteryanalyzer.model.DeviceKeyMapping
 import com.batteryanalyzer.ui.theme.*
@@ -81,6 +82,7 @@ fun KeyMappingScreen(
     val colors = LocalAppColors.current
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
+    var physicalKeyboardConnected by remember { mutableStateOf(false) }
 
     // 初始化 KeyMappingManager
     LaunchedEffect(Unit) {
@@ -90,6 +92,7 @@ fun KeyMappingScreen(
     // v5.1: 进入页面时自动扫描已连接的物理输入设备
     LaunchedEffect(Unit) {
         viewModel.refreshInputDevices()
+        physicalKeyboardConnected = SoftKeyboardHelper.hasPhysicalKeyboard(context)
     }
 
     // v6.3: 首次进入页面延迟刷新权限/服务状态（给无障碍/Shizuku 初始化留时间）
@@ -103,6 +106,7 @@ fun KeyMappingScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                physicalKeyboardConnected = SoftKeyboardHelper.hasPhysicalKeyboard(context)
                 scope.launch {
                     delay(5_000) // 用户要求的 5 秒延迟
                     KeyMappingManager.refreshPermissionsStatus(context)
@@ -153,7 +157,11 @@ fun KeyMappingScreen(
 
     // 常用键值选择弹窗（支持填入原始键值或映射键值）
     var showCommonKeyPicker by remember { mutableStateOf(false) }
-    var commonKeyPickerTarget by remember { mutableStateOf(LearnTarget.TARGET) }
+    var showHonorSpecialKeys by remember { mutableStateOf(false) }
+    var showCatalog by remember { mutableStateOf(false) }
+    val catalogOptions = remember { KeyMappingManager.getAllRuntimeKeyCodeOptions() }
+    // 默认填入原始键值：用户挑选按键时通常是在选「要替换哪个键」，而非「替换成什么」
+    var commonKeyPickerTarget by remember { mutableStateOf(LearnTarget.SOURCE) }
 
     // 新键值录入对话框
     var showNewKeyDialog by remember { mutableStateOf(false) }
@@ -198,10 +206,15 @@ fun KeyMappingScreen(
                             "✅ $display$linuxHint"
                         } else "",
                         targetText = if (mapping.targetKeyCode > 0) mapping.targetKeyCode.toString() else "",
-                        targetParsed = if (mapping.targetKeyCode > 0) {
-                            val (_, display) = KeyMappingManager.parseKeyCode(mapping.targetKeyCode.toString())
-                            "✅ $display"
-                        } else ""
+                        targetParsed = when {
+                            mapping.actionType == DeviceKeyMapping.ACTION_SHOW_SOFT_KEYBOARD ->
+                                "⌨️ 弹出软键盘（仅实体/蓝牙键盘连接时生效）"
+                            mapping.targetKeyCode > 0 -> {
+                                val (_, display) = KeyMappingManager.parseKeyCode(mapping.targetKeyCode.toString())
+                                "✅ $display"
+                            }
+                            else -> ""
+                        }
                     )
                 }
             }
@@ -415,7 +428,7 @@ fun KeyMappingScreen(
                     Switch(
                         checked = enabled,
                         onCheckedChange = { newVal ->
-                            val hasValidMapping = mappingsList.any { it.sourceKeyCode > 0 && it.targetKeyCode > 0 }
+                            val hasValidMapping = mappingsList.any { DeviceKeyMapping.isRuleReady(it) }
                             if (newVal && !hasValidMapping) {
                                 scope.launch {
                                     snackbarHostState.showSnackbar("请至少配置一组有效的源键值和目标键值")
@@ -479,8 +492,9 @@ fun KeyMappingScreen(
                 val isLocked = enabled
 
                 mappingsList.forEachIndexed { index, mapping ->
+                    // 以映射 ID 作为重组 key：增删改单条规则时复用其余卡片，避免整列表重组
+                    key(mapping.id) {
                     val uiState = mappingUIStates.getOrPut(mapping.id) { MappingUIState() }
-                    val hasValidMapping = mapping.sourceKeyCode > 0 && mapping.targetKeyCode > 0
 
                     MappingCard(
                         index = index + 1,
@@ -517,8 +531,9 @@ fun KeyMappingScreen(
                                                 else dev.modelName.ifBlank { "inputDevice:${dev.id}" },
                                         )
                                     }
-                                    // v6.4: 键值 > 284 尝试解析为 Linux 键值
-                                    if (code > 284) {
+                                    // 仅对未知的高键值尝试 Linux → Android 转换；
+                                    // 745–763 等荣耀 OEM Android 键码已识别，不再误报为 Linux 键
+                                    if (code > 284 && !KeyMappingManager.isKnownKeyCode(code)) {
                                         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                                             val resolved = KeyMappingManager.resolveLinuxKeyCode(code)
                                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
@@ -608,7 +623,7 @@ fun KeyMappingScreen(
                                     },
                                     onStarted = {
                                         scope.launch {
-                                            snackbarHostState.showSnackbar("底层监听已激活，按手写笔键即可捕获")
+                                            snackbarHostState.showSnackbar("底层监听已激活，按特殊键或手写笔键即可捕获")
                                         }
                                     }
                                 )
@@ -629,6 +644,19 @@ fun KeyMappingScreen(
                             mappingUIStates[mapping.id] = uiState
                             KeyMappingManager.updateMappingTarget(mapping.id, -1)
                         },
+                        onActionChange = { action ->
+                            KeyMappingManager.updateMappingAction(mapping.id, action)
+                            if (action == DeviceKeyMapping.ACTION_SHOW_SOFT_KEYBOARD) {
+                                uiState.targetParsed = "⌨️ 弹出软键盘（仅实体/蓝牙键盘连接时生效）"
+                            } else {
+                                uiState.targetParsed = if (mapping.targetKeyCode > 0) {
+                                    val (_, display) = KeyMappingManager.parseKeyCode(mapping.targetKeyCode.toString())
+                                    "✅ $display"
+                                } else ""
+                            }
+                            mappingUIStates[mapping.id] = uiState
+                        },
+                        physicalKeyboardConnected = physicalKeyboardConnected,
                         snackbarHostState = snackbarHostState,
                         scope = scope,
                         colors = colors,
@@ -636,28 +664,101 @@ fun KeyMappingScreen(
                     )
 
                     Spacer(Modifier.height(12.dp))
+                    }
                 }
             }
 
-            // 常用键值选择器
+            // 键值选择器：常用键值 + 荣耀特殊按键
             Spacer(Modifier.height(8.dp))
-            TextButton(
-                onClick = { showCommonKeyPicker = !showCommonKeyPicker },
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !enabled && mappingsList.isNotEmpty()
-            ) {
-                Icon(
-                    if (showCommonKeyPicker) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    null
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    if (showCommonKeyPicker) "收起常用键值"
-                    else "从常用键值中选择（填入${if (commonKeyPickerTarget == LearnTarget.SOURCE) "原始键值" else "映射键值"}）"
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(
+                    onClick = {
+                        showCommonKeyPicker = !showCommonKeyPicker
+                        if (showCommonKeyPicker) showHonorSpecialKeys = false
+                    },
+                    modifier = Modifier.weight(1f),
+                    enabled = !enabled && mappingsList.isNotEmpty()
+                ) {
+                    Icon(
+                        if (showCommonKeyPicker) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        null
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        if (showCommonKeyPicker) "收起常用键值" else "常用键值",
+                        fontSize = 12.sp
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        showHonorSpecialKeys = !showHonorSpecialKeys
+                        if (showHonorSpecialKeys) showCommonKeyPicker = false
+                    },
+                    modifier = Modifier.weight(1f),
+                    enabled = !enabled && mappingsList.isNotEmpty()
+                ) {
+                    Icon(
+                        if (showHonorSpecialKeys) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        null
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        if (showHonorSpecialKeys) "收起荣耀特殊键" else "荣耀特殊按键",
+                        fontSize = 12.sp
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        showCatalog = true
+                        showCommonKeyPicker = false
+                        showHonorSpecialKeys = false
+                    },
+                    modifier = Modifier.weight(1f),
+                    enabled = !enabled && mappingsList.isNotEmpty()
+                ) {
+                    Icon(Icons.Default.Search, null)
+                    Spacer(Modifier.width(4.dp))
+                    Text("完整常量表", fontSize = 12.sp)
+                }
+            }
+
+            val pickerVisible = showCommonKeyPicker || showHonorSpecialKeys
+            // v6.1: 若当前无编辑中的映射，使用列表中第一条
+            val effectiveEditingId = if (currentEditingId > 0) currentEditingId
+                else mappingsList.firstOrNull()?.id ?: 0L
+            val applyPickedKey: (Int) -> Unit = { code ->
+                val uiState = mappingUIStates[effectiveEditingId]
+                if (uiState != null) {
+                    val (_, d) = KeyMappingManager.parseKeyCode(code.toString())
+                    when (commonKeyPickerTarget) {
+                        LearnTarget.SOURCE -> {
+                            uiState.sourceText = code.toString()
+                            uiState.sourceParsed = "✅ $d"
+                            uiState.sourceError = false
+                            KeyMappingManager.updateMappingSource(effectiveEditingId, code)
+                        }
+                        LearnTarget.TARGET -> {
+                            uiState.targetText = code.toString()
+                            uiState.targetParsed = "✅ $d"
+                            uiState.targetError = false
+                            KeyMappingManager.updateMappingTarget(effectiveEditingId, code)
+                        }
+                    }
+                    mappingUIStates[effectiveEditingId] = uiState
+                }
+                showCommonKeyPicker = false
+                showHonorSpecialKeys = false
+            }
+
+            if (showCatalog) {
+                com.batteryanalyzer.ui.components.KeyCodeCatalogDialog(
+                    options = catalogOptions,
+                    onSelect = { applyPickedKey(it.code) },
+                    onDismiss = { showCatalog = false }
                 )
             }
 
-            if (showCommonKeyPicker) {
+            if (pickerVisible) {
                 Card(
                     modifier = Modifier.fillMaxWidth().animateContentSize(),
                     shape = RoundedCornerShape(12.dp),
@@ -692,38 +793,26 @@ fun KeyMappingScreen(
 
                         Spacer(Modifier.height(8.dp))
 
-                        val options = KeyMappingManager.getCommonKeyCodes()
-                        // v6.1: 若当前无编辑中的映射，使用列表中第一条
-                        val effectiveEditingId = if (currentEditingId > 0) currentEditingId
-                            else mappingsList.firstOrNull()?.id ?: 0L
+                        if (showHonorSpecialKeys) {
+                            Text(
+                                "荣耀磁吸键盘 OEM 特殊键（Android 键码）· 由系统层消费，无障碍层收不到，需底层拦截方可替换",
+                                fontSize = 11.sp,
+                                color = DischargingOrange,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+
+                        val options = if (showHonorSpecialKeys)
+                            KeyMappingManager.getHonorSpecialKeyCodes()
+                        else
+                            KeyMappingManager.getCommonKeyCodes()
                         options.forEachIndexed { idx, option ->
                             val supportsGA = KeyMappingManager.supportsGlobalAction(option.code)
                             Row(
                                 Modifier.fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable(enabled = !enabled && effectiveEditingId > 0) {
-                                        // v6.7: 根据 commonKeyPickerTarget 填入原始键值或映射键值
-                                        val uiState = mappingUIStates[effectiveEditingId]
-                                        if (uiState != null) {
-                                            when (commonKeyPickerTarget) {
-                                                LearnTarget.SOURCE -> {
-                                                    uiState.sourceText = option.code.toString()
-                                                    val (_, d) = KeyMappingManager.parseKeyCode(option.code.toString())
-                                                    uiState.sourceParsed = "✅ $d"
-                                                    uiState.sourceError = false
-                                                    KeyMappingManager.updateMappingSource(effectiveEditingId, option.code)
-                                                }
-                                                LearnTarget.TARGET -> {
-                                                    uiState.targetText = option.code.toString()
-                                                    val (_, d) = KeyMappingManager.parseKeyCode(option.code.toString())
-                                                    uiState.targetParsed = "✅ $d"
-                                                    uiState.targetError = false
-                                                    KeyMappingManager.updateMappingTarget(effectiveEditingId, option.code)
-                                                }
-                                            }
-                                            mappingUIStates[effectiveEditingId] = uiState
-                                        }
-                                        showCommonKeyPicker = false
+                                        applyPickedKey(option.code)
                                     }
                                     .padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -731,9 +820,10 @@ fun KeyMappingScreen(
                                 Column(Modifier.weight(1f)) {
                                     Text(option.label, fontWeight = FontWeight.Medium)
                                     Text(
-                                        "${option.code} · ${if (supportsGA) "无障碍可用" else "需Shizuku/ADB"}",
+                                        if (showHonorSpecialKeys) option.description
+                                        else "${option.code} · ${if (supportsGA) "无障碍可用" else "需Shizuku/ADB"}",
                                         fontSize = 11.sp,
-                                        color = if (supportsGA) ChargingGreen else colors.textSecondary
+                                        color = if (!showHonorSpecialKeys && supportsGA) ChargingGreen else colors.textSecondary
                                     )
                                 }
                                 Text(
@@ -765,8 +855,25 @@ fun KeyMappingScreen(
                 Column(Modifier.padding(16.dp)) {
                     Text("使用提示", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = scheme.primary)
                     Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                val msg = KeyMappingManager.configureVoiceKeyToSoftKeyboard(selectedDevice?.id ?: 0L)
+                                snackbarHostState.showSnackbar(msg)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("⚡ 一键配置：745 语音键 → 弹出软键盘") }
+                    Text(
+                        "软键盘设置入口：选中目标设备 → 上方按钮一键配置（作用于当前选中设备），或在映射卡片「触发动作」选「⌨️ 弹出软键盘」并打开锁定开关。" +
+                            "★ 映射规则按设备隔离：为「HONOR Smart Touch」配的规则不会作用到「HONOR Smart Touch Keyboard」，换设备后需重新配置。" +
+                            "760（? / 荣耀搜索）被 MagicOS 在 InputDispatcher 消费，无障碍收不到，不能作为软键盘触发键。",
+                        fontSize = 11.sp, color = colors.textSecondary, lineHeight = 16.sp
+                    )
+                    Spacer(Modifier.height(6.dp))
                     Text("· 点击右上角 ＋ 可为一个设备添加多条映射规则", fontSize = 12.sp, color = TextSecondary)
-                    Text("· 每条规则独立配置：按下源键 → 替换为目标键", fontSize = 12.sp, color = TextSecondary)
+                    Text("· 每条规则独立配置：按下源键 → 替换为目标键，或触发「弹出软键盘」", fontSize = 12.sp, color = TextSecondary)
+                    Text("· 软键盘动作仅在实体键盘或蓝牙键盘连接时生效，未连接时放行原键", fontSize = 12.sp, color = TextSecondary)
                     Text("· 点击「学习」按钮后按下对应按键即可自动识别键值（推荐）", fontSize = 12.sp, color = TextSecondary)
                     Text("· 也可手动输入：数字(334)、十六进制(0x14e)、英文名(BACK)", fontSize = 12.sp, color = TextSecondary)
                     Text("· 源键值手动输入 >284 时会自动检测是否为 Linux 键值并提供一键修正", fontSize = 12.sp, color = TextSecondary)
@@ -863,6 +970,8 @@ private fun MappingCard(
     geteventActive: Boolean,
     onClearSource: () -> Unit,
     onClearTarget: () -> Unit,
+    onActionChange: (String) -> Unit,
+    physicalKeyboardConnected: Boolean,
     snackbarHostState: SnackbarHostState,
     scope: kotlinx.coroutines.CoroutineScope,
     colors: AppThemeColors,
@@ -879,7 +988,12 @@ private fun MappingCard(
         colors = CardDefaults.cardColors(
             containerColor = if (isEditing) scheme.primaryContainer.copy(alpha = 0.3f) else colors.card
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isEditing) 3.dp else 1.dp)
+        // 扁平化：取消 Material Card 在部分平板上被渲染成粗灰框的 elevation 阴影，
+        // 编辑态改用 1.dp 主题色细边框表达，避免误认为异常黑框
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        border = if (isEditing)
+            androidx.compose.foundation.BorderStroke(1.dp, scheme.primary.copy(alpha = 0.45f))
+        else null
     ) {
         Column(Modifier.padding(16.dp)) {
             // 顶部：编号 + 箭头分隔线 + 删除按钮
@@ -928,11 +1042,15 @@ private fun MappingCard(
                             modifier = Modifier.padding(horizontal = 2.dp)
                         )
                         Text(
-                            if (mapping.targetKeyCode > 0) KeyMappingManager.lookupCodeName(mapping.targetKeyCode) ?: "${mapping.targetKeyCode}"
-                            else "?",
+                            when {
+                                mapping.actionType == DeviceKeyMapping.ACTION_SHOW_SOFT_KEYBOARD -> "⌨️软键盘"
+                                mapping.targetKeyCode > 0 -> KeyMappingManager.lookupCodeName(mapping.targetKeyCode) ?: "${mapping.targetKeyCode}"
+                                else -> "?"
+                            },
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (mapping.targetKeyCode > 0) PrimaryBlue else colors.textSecondary,
+                            color = if (mapping.actionType == DeviceKeyMapping.ACTION_SHOW_SOFT_KEYBOARD || mapping.targetKeyCode > 0)
+                                PrimaryBlue else colors.textSecondary,
                             fontFamily = FontFamily.Monospace
                         )
                     }
@@ -1045,7 +1163,7 @@ private fun MappingCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "正在学习源键... (${learnCountdown}s)",
+                            "正在学习源键（含底层监听）... (${learnCountdown}s)",
                             fontSize = 12.sp,
                             color = scheme.primary,
                             fontWeight = FontWeight.Medium
@@ -1067,7 +1185,7 @@ private fun MappingCard(
                         Text(
                             if (geteventActive) "🔬 底层监听已激活 (可捕获760等被拦截键值)"
                             else "⚠ 如需捕获被系统拦截的键值，请开启底层监听",
-                            fontSize = 10.sp,
+                            fontSize = 11.sp,
                             color = if (geteventActive) ChargingGreen else DischargingOrange,
                             modifier = Modifier.weight(1f)
                         )
@@ -1079,7 +1197,7 @@ private fun MappingCard(
                         ) {
                             Text(
                                 if (geteventActive) "关闭" else "底层监听",
-                                fontSize = 10.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium
                             )
                         }
@@ -1150,6 +1268,58 @@ private fun MappingCard(
                 }
             }
 
+            Spacer(Modifier.height(10.dp))
+
+            // ———— 触发动作：注入目标键值 / 弹出软键盘 ————
+            Text(
+                "触发动作",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.textPrimary
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = mapping.actionType != DeviceKeyMapping.ACTION_SHOW_SOFT_KEYBOARD,
+                    onClick = { if (!isLocked) onActionChange(DeviceKeyMapping.ACTION_KEY) },
+                    enabled = !isLocked,
+                    label = { Text("输出键值", fontSize = 12.sp) }
+                )
+                FilterChip(
+                    selected = mapping.actionType == DeviceKeyMapping.ACTION_SHOW_SOFT_KEYBOARD,
+                    onClick = { if (!isLocked) onActionChange(DeviceKeyMapping.ACTION_SHOW_SOFT_KEYBOARD) },
+                    enabled = !isLocked,
+                    label = { Text("⌨️ 弹出软键盘", fontSize = 12.sp) }
+                )
+            }
+
+            if (mapping.actionType == DeviceKeyMapping.ACTION_SHOW_SOFT_KEYBOARD) {
+                Spacer(Modifier.height(8.dp))
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (physicalKeyboardConnected)
+                            ChargingGreen.copy(alpha = 0.10f)
+                        else DischargingOrange.copy(alpha = 0.10f)
+                    )
+                ) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(
+                            "按下「${KeyMappingManager.lookupCodeName(mapping.sourceKeyCode) ?: mapping.sourceKeyCode}」时唤出软键盘。" +
+                                "仅在实体键盘或蓝牙键盘连接时生效；未连接时放行原键。",
+                            fontSize = 11.sp, color = colors.textPrimary, lineHeight = 16.sp
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            if (physicalKeyboardConnected) "当前：已检测到实体/蓝牙键盘" else "当前：未检测到实体/蓝牙键盘（规则暂不触发）",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (physicalKeyboardConnected) ChargingGreen else DischargingOrange
+                        )
+                    }
+                }
+            } else {
             Spacer(Modifier.height(10.dp))
 
             // ———— 目标键值输入 ————
@@ -1252,6 +1422,7 @@ private fun MappingCard(
                     }
                 }
             }
+            } // end else (输出键值动作)
         }
     }
 }
@@ -1315,7 +1486,7 @@ private fun DeviceSelectorBar(
                             ) {
                                 Text(
                                     if (selectedDevice.isBleDevice) "BLE" else "输入",
-                                    fontSize = 10.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (selectedDevice.isBleDevice) PrimaryBlue else DischargingOrange,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -1416,7 +1587,7 @@ private fun DeviceSelectorBar(
                                     ) {
                                         Text(
                                             if (device.isBleDevice) "BLE" else "输入",
-                                            fontSize = 9.sp,
+                                            fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = if (device.isBleDevice) PrimaryBlue else DischargingOrange,
                                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
@@ -1426,7 +1597,7 @@ private fun DeviceSelectorBar(
                                 Text(
                                     if (device.isBleDevice) device.macAddress
                                     else device.modelName.ifBlank { "输入设备" },
-                                    fontSize = 10.sp,
+                                    fontSize = 11.sp,
                                     fontFamily = FontFamily.Monospace,
                                     color = colors.textSecondary.copy(alpha = 0.6f),
                                     maxLines = 1,

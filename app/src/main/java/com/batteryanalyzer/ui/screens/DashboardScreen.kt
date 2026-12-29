@@ -62,6 +62,7 @@ fun DashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
     val multiBatteryLevels by viewModel.multiBatteryLevels.collectAsState()
     val availableChannels by viewModel.availableChannels.collectAsState()
     val connectedMac by viewModel.connectedDeviceMac.collectAsState()
+    val latestSnapshot by BatteryMonitorService.batterySnapshot.collectAsState()
 
     // v7: 标称容量修改弹窗状态
     var showCapacityDialog by remember { mutableStateOf(false) }
@@ -136,7 +137,10 @@ fun DashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
                         onConnect = { viewModel.connectToSavedDevice(device.id) },
                         onDisconnect = { viewModel.disconnectCurrentDevice() },
                         onQuickFetch = { viewModel.fetchBatteryFromBondedDevice(device.id) },
-                        onManualReadBattery = { viewModel.manualReadBatteryLevel() }
+                        onManualReadBattery = { viewModel.manualReadBatteryLevel() },
+                        usageState = if (latestSnapshot.deviceId == device.id)
+                            latestSnapshot.usageState
+                        else com.batteryanalyzer.stylus.StylusUsageState.UNKNOWN
                     )
                 } else {
                     // 无任何设备：引导扫描
@@ -229,7 +233,7 @@ fun DashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
                         color = colors.textPrimary)
                     // 策略说明
                     Text("长时→健康度  |  短时→参考",
-                        fontSize = 10.sp, color = colors.textSecondary.copy(alpha = 0.7f))
+                        fontSize = 11.sp, color = colors.textSecondary.copy(alpha = 0.7f))
                 }
             }
             item {
@@ -243,7 +247,7 @@ fun DashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
                     ActionCard(Icons.Default.Analytics, "长时分析",
                         subtitle = "计入健康度",
                         onClick = { onNavigate("analysis") },
-                        modifier = Modifier.weight(1f), enabled = currentDevice != null)
+                        modifier = Modifier.weight(1f))
                 }
             }
             item {
@@ -254,7 +258,7 @@ fun DashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
                     ActionCard(Icons.Default.Bolt, "短时功耗",
                         subtitle = "仅作参考",
                         onClick = { onNavigate("power") },
-                        modifier = Modifier.weight(1f), enabled = currentDevice != null)
+                        modifier = Modifier.weight(1f))
                     ActionCard(Icons.Default.Keyboard, "键值映射",
                         subtitle = "自定义按键",
                         onClick = { onNavigate("keymapping") },
@@ -365,7 +369,8 @@ fun ConnectedDeviceCard(
     onConnect: () -> Unit = {},
     onDisconnect: () -> Unit = {},
     onQuickFetch: () -> Unit = {},
-    onManualReadBattery: () -> Unit = {}
+    onManualReadBattery: () -> Unit = {},
+    usageState: com.batteryanalyzer.stylus.StylusUsageState = com.batteryanalyzer.stylus.StylusUsageState.UNKNOWN
 ) {
     val colors = LocalAppColors.current
 
@@ -414,7 +419,7 @@ fun ConnectedDeviceCard(
                                 )
                                 Text(
                                     BatteryChannel.displayName(channel),
-                                    fontSize = 10.sp,
+                                    fontSize = 11.sp,
                                     color = colors.textSecondary.copy(alpha = 0.7f)
                                 )
                             }
@@ -445,7 +450,7 @@ fun ConnectedDeviceCard(
                                 Text("--", fontWeight = FontWeight.Bold, fontSize = 24.sp, color = colors.textSecondary)
                                 Text(
                                     if (isConnected) "获取中" else "离线",
-                                    fontSize = 10.sp,
+                                    fontSize = 11.sp,
                                     color = colors.textSecondary.copy(alpha = 0.6f)
                                 )
                             }
@@ -464,7 +469,7 @@ fun ConnectedDeviceCard(
                             Text(
                                 if (isConnected) "已连接" else "未连接",
                                 color = if (isConnected) ChargingGreen else LowBatteryRed,
-                                fontSize = 10.sp,
+                                fontSize = 11.sp,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
@@ -479,7 +484,11 @@ fun ConnectedDeviceCard(
                     Text(
                         if (isConnected) {
                             if (hasValidBattery) {
-                                if (isCharging) "充电中" else "使用中"
+                                when (usageState) {
+                                    com.batteryanalyzer.stylus.StylusUsageState.CHARGING -> "充电中"
+                                    com.batteryanalyzer.stylus.StylusUsageState.IDLE -> "待机中"
+                                    else -> if (isCharging) "充电中" else "使用中"
+                                }
                             } else "正在读取电量..."
                         } else {
                             "离线 - 可查看历史数据"
@@ -501,7 +510,7 @@ fun ConnectedDeviceCard(
                             fontSize = 16.sp,
                             color = getBatteryColor(batteryLevel, isCharging)
                         )
-                        Text("综合", fontSize = 10.sp, color = colors.textSecondary)
+                        Text("综合", fontSize = 11.sp, color = colors.textSecondary)
                     }
                 }
             }
@@ -715,14 +724,14 @@ fun SavedDeviceCard(
                                 shape = RoundedCornerShape(4.dp)
                             ) {
                                 Text("当前", color = androidx.compose.ui.graphics.Color.White,
-                                    fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp, fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
                             }
                         }
                     }
                     Text(
                         "MAC: ${device.macAddress}",
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         color = colors.textSecondary.copy(alpha = 0.7f),
                         fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
                     )
@@ -967,11 +976,19 @@ fun ActionCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    subtitle: String? = null
+    subtitle: String? = null,
+    disabledReason: String? = null
 ) {
     val colors = LocalAppColors.current
+    val context = LocalContext.current
     Card(
-        modifier = modifier.clickable(enabled = enabled) { onClick() },
+        modifier = modifier.clickable {
+            if (enabled) {
+                onClick()
+            } else if (!disabledReason.isNullOrBlank()) {
+                Toast.makeText(context, disabledReason, Toast.LENGTH_SHORT).show()
+            }
+        },
         colors = CardDefaults.cardColors(
             containerColor = if (enabled) colors.card else colors.card.copy(alpha = 0.5f)
         ),
@@ -1002,7 +1019,9 @@ fun ActionCard(
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = subtitle,
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     color = colors.textSecondary.copy(alpha = 0.7f)
                 )
             }

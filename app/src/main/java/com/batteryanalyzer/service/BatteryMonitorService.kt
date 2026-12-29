@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.IBinder
+import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.glance.appwidget.GlanceAppWidgetManager
@@ -22,6 +23,9 @@ import com.batteryanalyzer.crash.CrashExitMonitor
 import com.batteryanalyzer.stylus.HonorPenIdentifier
 import com.batteryanalyzer.stylus.HonorSystemPenStateReader
 import com.batteryanalyzer.stylus.RemarkSyncManager
+import com.batteryanalyzer.stylus.StylusSimulator
+import com.batteryanalyzer.stylus.StylusUsageState
+import com.batteryanalyzer.stylus.StylusUsageStateTracker
 import com.batteryanalyzer.stylus.SystemPenState
 import com.batteryanalyzer.widget.BatteryWidget
 import com.batteryanalyzer.widget.BatteryWidgetMulti
@@ -65,7 +69,9 @@ class BatteryMonitorService : Service() {
         /** 系统态是否可读（非荣耀设备/无权限时为 false） */
         val systemAvailable: Boolean = false,
         /** 本机 BLE 解析值与系统读数的绝对差值；任一方无效时为 null */
-        val levelDivergence: Int? = null
+        val levelDivergence: Int? = null,
+        /** 手写笔使用状态：充电中 / 使用中 / 待机中 / 未连接；无菜单信号时维持「使用中」 */
+        val usageState: StylusUsageState = StylusUsageState.UNKNOWN
     ) {
         /** 是否存在需要提示的读数分歧 */
         val hasDivergence: Boolean get() = levelDivergence != null && levelDivergence!! > LEVEL_DIVERGENCE_THRESHOLD
@@ -104,6 +110,12 @@ class BatteryMonitorService : Service() {
     private var lastMultiBatteryLevels: Map<BatteryChannel, Int> = emptyMap()
     private var wasCharging: Boolean? = null
     private var savedDeviceMac: String? = null
+
+    /** 手写笔「使用中 / 待机中」判定：仅依据真实系统菜单信号，不热路径读 Settings */
+    private val usageTracker = StylusUsageStateTracker()
+    @Volatile private var cachedMenuVisible = false
+    @Volatile private var hasMenuSignal = false
+    @Volatile private var isHandwritingPenDevice = false
 
     /** 逆向增强：本次连接是否已完成设备画像补全（避免重复写库） */
     @Volatile
@@ -367,6 +379,8 @@ class BatteryMonitorService : Service() {
             bleManager.multiBatteryLevels.collect { multiLevels ->
                 if (multiLevels.isEmpty()) return@collect
                 multiLevels.forEach { (channel, level) ->
+                    // SINGLE 通道由主电量 collect 独占写入，避免两路 collect 重复落库
+                    if (channel == BatteryChannel.SINGLE) return@forEach
                     if (level in 0..100) {
                         val previousLevel = lastMultiBatteryLevels[channel]
                         if (previousLevel == null || previousLevel != level) {
@@ -404,7 +418,15 @@ class BatteryMonitorService : Service() {
             batch = writeBuffer.toList()
             writeBuffer.clear()
         }
-        repository.insertRecords(batch)
+        try {
+            repository.insertRecords(batch)
+        } catch (e: Exception) {
+            // 写库失败必须回填到队首，否则 Service 被杀或瞬时 DB 锁会把整批记录永久丢掉
+            synchronized(writeBuffer) {
+                writeBuffer.addAll(0, batch)
+            }
+            Log.w(TAG, "电量记录批量写入失败，已回填 ${batch.size} 条: ${e.message}")
+        }
     }
 
     // ===== 省电优化：共享快照 =====
@@ -414,6 +436,13 @@ class BatteryMonitorService : Service() {
         val divergence = if (level in 0..100 && sys.hasValidBattery) {
             abs(level - sys.batteryLevel)
         } else null
+        val usage = usageTracker.resolve(
+            connected = !bleManager.connectedDeviceMac.value.isNullOrBlank(),
+            isCharging = isCharging,
+            isHandwritingPen = isHandwritingPenDevice,
+            hasMenuSignal = hasMenuSignal,
+            menuVisible = cachedMenuVisible
+        )
         _batterySnapshot.value = BatterySnapshot(
             level = level,
             isCharging = isCharging,
@@ -423,7 +452,8 @@ class BatteryMonitorService : Service() {
             systemCharging = if (sys.hasValidCharging) sys.isCharging else null,
             systemModel = sys.modelNumber,
             systemAvailable = sys.available,
-            levelDivergence = divergence
+            levelDivergence = divergence,
+            usageState = usage
         )
     }
 
@@ -441,8 +471,12 @@ class BatteryMonitorService : Service() {
         val state = HonorSystemPenStateReader.read(this)
         if (!state.available || !HonorSystemPenStateReader.matchesMac(state, savedDeviceMac)) {
             // 非荣耀设备 / 无权限 / 系统维护的是另一支笔 → 清空，不参与校验
+            hasMenuSignal = false
+            cachedMenuVisible = false
+            isHandwritingPenDevice = false
             if (_systemPenState.value.available) {
                 _systemPenState.value = SystemPenState()
+                updateBatterySnapshot(lastBatteryLevel, wasCharging ?: false)
             }
             return
         }
@@ -450,6 +484,10 @@ class BatteryMonitorService : Service() {
 
         // 1) 设备画像补全（型号 / 手写笔标记）
         enrichDeviceProfile(state)
+        isHandwritingPenDevice = if (deviceId > 0)
+            repository.getDeviceById(deviceId)?.isHandwritingPen ?: false
+        else false
+        refreshMenuSignal(state)
 
         val localLevel = lastBatteryLevel
         val sysLevel = state.batteryLevel
@@ -472,6 +510,28 @@ class BatteryMonitorService : Service() {
             }
         }
         updateBatterySnapshot(lastBatteryLevel, wasCharging ?: false)
+    }
+
+    /**
+     * 低频（30s）刷新手写笔悬浮菜单信号——「使用中 / 待机中」的唯一外部依据。
+     *
+     * 条件与 [StylusEnvDetector] 一致：荣耀体系 pstate=2(取下唤醒) ∧ attach=0(未吸附)，
+     * 且系统已接管(conn=2)；若 A/B/C 模拟正在运行则清空信号，避免伪造菜单被算作「使用中」。
+     */
+    private fun refreshMenuSignal(state: SystemPenState) {
+        if (StylusSimulator.running.value) {
+            hasMenuSignal = false
+            cachedMenuVisible = false
+            return
+        }
+        val pstate = try {
+            Settings.Global.getInt(contentResolver, "key_bt_pencil_state", -1)
+        } catch (_: Throwable) { -1 }
+        val attach = try {
+            Settings.Global.getInt(contentResolver, "key_pencil_attach_state", -1)
+        } catch (_: Throwable) { -1 }
+        hasMenuSignal = pstate >= 0 && attach >= 0
+        cachedMenuVisible = hasMenuSignal && state.connectionState == 2 && pstate == 2 && attach == 0
     }
 
     /**

@@ -10,6 +10,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Dashboard
@@ -23,6 +24,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
@@ -30,7 +32,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.batteryanalyzer.crash.CrashExitMonitor
+import com.batteryanalyzer.data.PreferencesManager
 import com.batteryanalyzer.ui.screens.*
+import kotlinx.coroutines.launch
 import com.batteryanalyzer.ui.theme.*
 import com.batteryanalyzer.viewmodel.MainViewModel
 
@@ -156,6 +160,30 @@ data class BottomNavItem(
 fun MainApp() {
     val navController = rememberNavController()
     val viewModel: MainViewModel = viewModel()
+    val appContext = LocalContext.current.applicationContext
+    val prefs = remember(appContext) { PreferencesManager(appContext) }
+    val onboardingDone by prefs.onboardingCompleted.collectAsState(initial = null)
+    val scope = rememberCoroutineScope()
+    var openSettingsAfterOnboarding by remember { mutableStateOf(false) }
+
+    // 仅首次打开显示学习引导；完成后永久不再自动弹出（可在设置页手动重看）
+    if (onboardingDone == false) {
+        OnboardingScreen(
+            onFinish = { scope.launch { prefs.setOnboardingCompleted(true) } },
+            onOpenSettings = {
+                openSettingsAfterOnboarding = true
+                scope.launch { prefs.setOnboardingCompleted(true) }
+            }
+        )
+        return
+    }
+
+    LaunchedEffect(openSettingsAfterOnboarding) {
+        if (openSettingsAfterOnboarding) {
+            openSettingsAfterOnboarding = false
+            navController.navigate("settings")
+        }
+    }
 
     // v8: App 启动时触发一次手写笔电量记录滚动压缩（低频，避免 battery_records 无限膨胀）
     LaunchedEffect(Unit) { viewModel.runCompaction() }
@@ -176,7 +204,7 @@ fun MainApp() {
         bottomBar = {
             val showBottomBar = currentRoute in bottomNavItems.map { it.route }
             if (showBottomBar) {
-                NavigationBar {
+                NavigationBar(modifier = Modifier.navigationBarsPadding()) {
                     bottomNavItems.forEach { item ->
                         NavigationBarItem(
                             selected = currentRoute == item.route,

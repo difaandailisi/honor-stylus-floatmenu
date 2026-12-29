@@ -25,6 +25,10 @@ import com.batteryanalyzer.MainActivity
 import com.batteryanalyzer.R
 import com.batteryanalyzer.data.BatteryRepository
 import com.batteryanalyzer.data.PreferencesManager
+import com.batteryanalyzer.util.DeviceDisplayNames
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.firstOrNull
 
 /**
@@ -42,7 +46,8 @@ class BatteryWidgetMulti : GlanceAppWidget() {
         val chargeAlert: Int = 85,
         val lowBatteryAlert: Int = 20,
         val deviceId: Long = -1,
-        val macAddress: String = ""
+        val macAddress: String = "",
+        val lastSeenTime: Long = 0L,
     )
 
     override val sizeMode: SizeMode = SizeMode.Single
@@ -53,26 +58,37 @@ class BatteryWidgetMulti : GlanceAppWidget() {
 
         // 获取所有已保存设备
         val allDevices = repo.getAllDevices().firstOrNull() ?: emptyList()
-        val devices = allDevices.take(5)
 
-        // 预加载每条记录 + 每设备阈值
-        val deviceRows = devices.map { device ->
-            val record = repo.getLatestRecord(device.id)
-            val chargeAlert = prefs.getDeviceChargeAlertLevel(device.id).firstOrNull() ?: 85
-            val lowBatteryAlert = prefs.getDeviceLowBatteryAlertLevel(device.id).firstOrNull() ?: 20
-            DeviceRow(
-                name = device.displayName,  // 使用 displayName（备注优先）
-                level = record?.batteryLevel ?: -1,
-                isCharging = record?.isCharging ?: false,
-                chargeAlert = chargeAlert,
-                lowBatteryAlert = lowBatteryAlert,
-                deviceId = device.id,
-                macAddress = device.macAddress
-            )
+        // 并发预加载每条记录 + 每设备阈值，避免串行等待多次 DB/DataStore IO
+        val deviceRows = coroutineScope {
+            allDevices.map { device ->
+                async(Dispatchers.IO) {
+                    val record = repo.getLatestRecord(device.id)
+                    val chargeAlert = prefs.getDeviceChargeAlertLevel(device.id).firstOrNull() ?: 85
+                    val lowBatteryAlert = prefs.getDeviceLowBatteryAlertLevel(device.id).firstOrNull() ?: 20
+                    DeviceRow(
+                        name = DeviceDisplayNames.shortName(device.displayName),
+                        level = record?.batteryLevel ?: -1,
+                        isCharging = record?.isCharging ?: false,
+                        chargeAlert = chargeAlert,
+                        lowBatteryAlert = lowBatteryAlert,
+                        deviceId = device.id,
+                        macAddress = device.macAddress,
+                        lastSeenTime = device.lastSeenTime,
+                    )
+                }
+            }.map { it.await() }
         }
 
+        // 只显示有 BLE 电量读数的设备：键盘/鼠标等 INPUT_DEVICE 无电量记录，
+        // 若占据有限卡片行数会把真正的手写笔挤出可见区域。
+        val visibleIds = WidgetDeviceSelector.pickMulti(
+            deviceRows.map {
+                WidgetDeviceSelector.Candidate(it.deviceId, it.level >= 0, it.lastSeenTime)
+            }
+        )
         provideContent {
-            LargeMultiLayout(context, deviceRows.take(5))
+            LargeMultiLayout(context, deviceRows.filter { it.deviceId in visibleIds })
         }
     }
 
@@ -102,7 +118,7 @@ class BatteryWidgetMulti : GlanceAppWidget() {
             if (rows.isEmpty()) {
                 Box(modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
                     contentAlignment = Alignment.Center) {
-                    Text("暂无设备，请在应用中添加", style = TextStyle(
+                    Text("暂无电量数据，请连接手写笔", style = TextStyle(
                         color = textS, fontSize = 10.sp, textAlign = TextAlign.Center))
                 }
             } else {
@@ -151,12 +167,12 @@ class BatteryWidgetMulti : GlanceAppWidget() {
             level >= 50 -> GREEN
             else -> BLUE
         }
-        val barLen = (level.coerceIn(0, 100) / 5).coerceIn(0, 20)
-        val emptyLen = 20 - barLen
+        val barLen = (level.coerceIn(0, 100) / 10).coerceIn(0, 10)
+        val emptyLen = 10 - barLen
 
         Row(modifier = GlanceModifier.fillMaxWidth().height(3.dp)) {
-            Text(text = "█".repeat(barLen), style = TextStyle(color = barColor, fontSize = 2.sp))
-            Text(text = "█".repeat(emptyLen), style = TextStyle(color = BAR_BG_COLOR, fontSize = 2.sp))
+            Text(text = "█".repeat(barLen), style = TextStyle(color = barColor, fontSize = 2.sp), maxLines = 1)
+            Text(text = "█".repeat(emptyLen), style = TextStyle(color = BAR_BG_COLOR, fontSize = 2.sp), maxLines = 1)
         }
     }
 
