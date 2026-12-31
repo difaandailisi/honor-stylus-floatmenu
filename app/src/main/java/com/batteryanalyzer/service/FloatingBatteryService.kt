@@ -6,9 +6,12 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Point
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -34,6 +37,8 @@ import com.batteryanalyzer.notification.NotificationIdHelper
 import com.batteryanalyzer.stylus.RemarkSyncManager
 import com.batteryanalyzer.stylus.StylusUsageState
 import com.batteryanalyzer.util.DeviceDisplayNames
+import com.batteryanalyzer.util.DisplayBounds
+import com.batteryanalyzer.util.FloatingWindowGeometry
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.firstOrNull
@@ -44,7 +49,7 @@ import kotlin.math.abs
  * 支持自由拖动交互（已移除贴边吸附隐藏逻辑）
  * 适配 13.3 英寸及以上大尺寸平板
  */
-class FloatingBatteryService : Service() {
+class FloatingBatteryService : Service(), ComponentCallbacks {
 
     companion object {
         private const val TAG = "FloatingBatteryService"
@@ -79,28 +84,24 @@ class FloatingBatteryService : Service() {
     private lateinit var notificationManager: BatteryNotificationManager
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
-    // 拖动状态
+    // 拖动状态：增量累加，geometry 始终保存「已 clamp 的真实停点」
+    private val geometry = FloatingWindowGeometry()
     private var initialTouchX = 0f
     private var initialTouchY = 0f
-    private var initialWindowX = 0
-    private var initialWindowY = 0
+    private var lastTouchX = 0f
+    private var lastTouchY = 0f
     private var isDragging = false
     private var dragThresholdPx = 0f
     private var windowLayoutParams: WindowManager.LayoutParams? = null
-    private var pendingX = 0
-    private var pendingY = 0
     private var frameCallbackScheduled = false
     private val longPressRunnable = Runnable { closeFloatingWindow() }
 
     // 窗口添加状态（防止重复 addView）
     private var isWindowAdded = false
 
-    // 屏幕尺寸
-    private var screenWidth = 0
-    private var screenHeight = 0
     private var density = 1f
-    private var statusBarHeightPx = 0
-    private var usableHeight = 0           // 可用高度（排除导航栏/状态栏）
+    /** 最近一次生效的显示边界，用于旋转/分屏后按比例重定位 */
+    private var lastBounds: DisplayBounds? = null
 
     // 电量状态缓存（跨线程读写，需 @Volatile）
     @Volatile
@@ -137,23 +138,58 @@ class FloatingBatteryService : Service() {
 
         density = resources.displayMetrics.density
         dragThresholdPx = DRAG_START_THRESHOLD_DP * density
-
-        screenWidth = resources.displayMetrics.widthPixels
-        screenHeight = resources.displayMetrics.heightPixels
-
-        // 获取状态栏高度
-        val resourceId = resources.getIdentifier("status_bar_height", "dimen", "android")
-        statusBarHeightPx = if (resourceId > 0) resources.getDimensionPixelSize(resourceId) else 0
-        if (statusBarHeightPx == 0) {
-            statusBarHeightPx = (24 * density).toInt()
-        }
-
-        // 计算可用高度：屏幕高度减去底部导航栏估算
-        // 大屏平板（13.3"+）通常有系统导航栏
-        val navBarResId = resources.getIdentifier("navigation_bar_height", "dimen", "android")
-        val navBarHeight = if (navBarResId > 0) resources.getDimensionPixelSize(navBarResId) else 0
-        usableHeight = screenHeight - navBarHeight
+        // 屏幕尺寸不再缓存：必须每次从 WindowManager.currentWindowMetrics 现取，
+        // 否则横竖屏切换、桌面主页与全屏应用切换时会形成看不见的假边界。
+        // 服务不是 Activity，系统不会自动回调 onConfigurationChanged，必须显式注册。
+        application.registerComponentCallbacks(this)
     }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        rootContainer?.post {
+            if (!isWindowAdded) return@post
+            density = resources.displayMetrics.density
+            dragThresholdPx = DRAG_START_THRESHOLD_DP * density
+            val old = lastBounds ?: currentBounds()
+            val new = currentBounds()
+            lastBounds = new
+            val changed = geometry.rescaleOnBoundsChanged(
+                old, new, currentWindowWidth(), currentWindowHeight()
+            )
+            if (changed) updateWindowPosition(geometry.x, geometry.y)
+        }
+    }
+
+    override fun onLowMemory() = Unit
+
+    /** API 36+ 关闭系统按 insets 自动重排窗口：避免切桌面/全屏应用时窗口被悄悄挪走 */
+    private fun disableInsetsReflow(params: WindowManager.LayoutParams) {
+        if (Build.VERSION.SDK_INT < 36) return
+        runCatching {
+            WindowManager.LayoutParams::class.java
+                .getMethod("setFitTypes", Int::class.javaPrimitiveType)
+                .invoke(params, 0)
+        }.onFailure { Log.w(TAG, "关闭悬浮窗 insets 重排失败", it) }
+    }
+
+    /** 每次现取当前显示边界（含旋转/分屏/导航条变化） */
+    private fun currentBounds(): DisplayBounds {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val metrics = windowManager.currentWindowMetrics
+            DisplayBounds(metrics.bounds.width(), metrics.bounds.height())
+        } else {
+            @Suppress("DEPRECATION")
+            val size = Point().also { windowManager.defaultDisplay.getSize(it) }
+            DisplayBounds(size.x, size.y)
+        }
+    }
+
+    private fun currentWindowWidth(): Int =
+        windowLayoutParams?.width?.takeIf { it > 0 }
+            ?: rootContainer?.width?.takeIf { it > 0 }
+            ?: (CARD_WIDTH_DP * density).toInt()
+
+    private fun currentWindowHeight(): Int =
+        rootContainer?.height?.takeIf { it > 0 } ?: (50 * density).toInt()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (!canShowOverlay()) {
@@ -245,10 +281,14 @@ class FloatingBatteryService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = screenWidth - pad - cardWidthPx  // 默认右上角
-            y = statusOffsetPx
         }
+        disableInsetsReflow(params)
         windowLayoutParams = params
+        val bounds = currentBounds()
+        lastBounds = bounds
+        geometry.setPosition(bounds.width - pad - cardWidthPx, statusOffsetPx, bounds, cardWidthPx, 0)
+        params.x = geometry.x
+        params.y = geometry.y
         windowManager.addView(rootContainer, params)
         isWindowAdded = true
     }
@@ -260,9 +300,13 @@ class FloatingBatteryService : Service() {
             MotionEvent.ACTION_DOWN -> {
                 initialTouchX = event.rawX
                 initialTouchY = event.rawY
-                windowLayoutParams?.let {
-                    initialWindowX = it.x
-                    initialWindowY = it.y
+                lastTouchX = event.rawX
+                lastTouchY = event.rawY
+                // 只按真实停点约束到当前屏幕，不从 params.x/y 盲重置：
+                // 系统 insets 重排可能已让 frame 与 params 不一致，盲重置会跳变。
+                geometry.clampToBounds(currentBounds(), currentWindowWidth(), currentWindowHeight())
+                if (geometry.x != windowLayoutParams?.x || geometry.y != windowLayoutParams?.y) {
+                    scheduleWindowPosition(geometry.x, geometry.y)
                 }
                 isDragging = false
                 rootContainer?.removeCallbacks(longPressRunnable)
@@ -271,16 +315,23 @@ class FloatingBatteryService : Service() {
             }
 
             MotionEvent.ACTION_MOVE -> {
-                val dx = event.rawX - initialTouchX
-                val dy = event.rawY - initialTouchY
+                val dx = (event.rawX - lastTouchX).toInt()
+                val dy = (event.rawY - lastTouchY).toInt()
+                lastTouchX = event.rawX
+                lastTouchY = event.rawY
 
-                if (!isDragging && (abs(dx) > dragThresholdPx || abs(dy) > dragThresholdPx)) {
+                if (!isDragging && (abs(event.rawX - initialTouchX) > dragThresholdPx ||
+                        abs(event.rawY - initialTouchY) > dragThresholdPx)
+                ) {
                     isDragging = true
                     rootContainer?.removeCallbacks(longPressRunnable)
                 }
 
                 if (isDragging) {
-                    scheduleWindowPosition(initialWindowX + dx.toInt(), initialWindowY + dy.toInt())
+                    geometry.moveBy(
+                        dx, dy, currentBounds(), currentWindowWidth(), currentWindowHeight()
+                    )
+                    scheduleWindowPosition(geometry.x, geometry.y)
                 }
                 return true
             }
@@ -294,15 +345,14 @@ class FloatingBatteryService : Service() {
         return false
     }
 
-    /** 同一帧内多次 MOVE 只保留最后一次坐标，避免高频 updateViewLayout 阻塞主线程 */
+    /** 同一帧内多次 MOVE 合并，每帧最多一次 updateViewLayout，避免阻塞主线程 */
     private fun scheduleWindowPosition(x: Int, y: Int) {
-        pendingX = x
-        pendingY = y
+        geometry.setPosition(x, y, currentBounds(), currentWindowWidth(), currentWindowHeight())
         if (frameCallbackScheduled) return
         frameCallbackScheduled = true
         Choreographer.getInstance().postFrameCallback {
             frameCallbackScheduled = false
-            if (isWindowAdded) updateWindowPosition(pendingX, pendingY)
+            if (isWindowAdded) updateWindowPosition(geometry.x, geometry.y)
         }
     }
 
@@ -313,20 +363,17 @@ class FloatingBatteryService : Service() {
     }
 
     /**
-     * 更新窗口位置，保持整个悬浮窗始终可见，避免 FLAG_LAYOUT_NO_LIMITS 引起的系统栏重排。
+     * 更新窗口位置，边界每次现取当前 WindowMetrics，只保证窗口完整在屏内，
+     * 不使用静态状态栏/导航栏估算值，避免桌面主页与全屏应用下的假边界。
      */
     private fun updateWindowPosition(x: Int, y: Int) {
         val container = rootContainer ?: return
         val params = windowLayoutParams ?: return
-        val actualWidth = if (params.width > 0) params.width
-                          else if (container.width > 0) container.width else (CARD_WIDTH_DP * density).toInt()
-        val actualHeight = if (container.height > 0) container.height else (50 * density).toInt()
-
-        val maxX = (screenWidth - actualWidth).coerceAtLeast(0)
-        val maxY = (usableHeight - actualHeight).coerceAtLeast(0)
-        val minY = statusBarHeightPx.coerceAtMost(maxY)
-        params.x = x.coerceIn(0, maxX)
-        params.y = y.coerceIn(minY, maxY)
+        val bounds = currentBounds()
+        lastBounds = bounds
+        geometry.setPosition(x, y, bounds, currentWindowWidth(), currentWindowHeight())
+        params.x = geometry.x
+        params.y = geometry.y
 
         try {
             windowManager.updateViewLayout(container, params)
@@ -479,6 +526,7 @@ class FloatingBatteryService : Service() {
 
     override fun onDestroy() {
         rootContainer?.removeCallbacks(longPressRunnable)
+        application.unregisterComponentCallbacks(this)
         scope.cancel()
         RemarkSyncManager.unregister(this, remarkReceiver)
         remarkReceiver = null

@@ -28,6 +28,16 @@ class KeyMappingService : AccessibilityService() {
         @Volatile
         var isRunning = false
             private set
+
+        @Volatile
+        private var instance: KeyMappingService? = null
+
+        /** 当前无障碍可见的前台应用包名；服务未运行时返回 null，由调用方降级到 Shizuku */
+        fun currentForegroundPackage(): String? = try {
+            instance?.rootInActiveWindow?.packageName?.toString()
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -132,6 +142,8 @@ class KeyMappingService : AccessibilityService() {
                     }
                     val result = SoftKeyboardHelper.toggleFromAccessibility(this)
                     Log.i(TAG, "映射命中→软键盘切换: $result")
+                    // 只读诊断：记录系统 IME 跟踪的真实 SHOW 结果，不改变弹窗动作
+                    ImeDiagnostic.scheduleAfterToggle()
                     return true
                 }
 
@@ -186,7 +198,10 @@ class KeyMappingService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        // 服务可能早于 Activity 启动；先确保全设备映射规则已初始化，再处理按键
+        KeyMappingManager.init(applicationContext)
         isRunning = true
+        instance = this
         KeyMappingManager.accessibilityService = this
         KeyMappingManager.onAccessibilityServiceStateChanged(true)
         KeyMappingManager.refreshInjectionMethodPublic()
@@ -208,6 +223,7 @@ class KeyMappingService : AccessibilityService() {
         KeyMappingManager.stopLearnMode()
         KeyMappingLogger.logServiceState(connected = false)
         isRunning = false
+        instance = null
         super.onDestroy()
         Log.i(TAG, "键值映射服务已停止")
     }

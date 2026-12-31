@@ -20,6 +20,8 @@ import com.batteryanalyzer.model.*
 import com.batteryanalyzer.notification.BatteryNotificationManager
 import com.batteryanalyzer.service.BatteryMonitorService
 import com.batteryanalyzer.service.FloatingBatteryService
+import com.batteryanalyzer.util.DeviceMappingStats
+import com.batteryanalyzer.util.MappingCount
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
@@ -74,6 +76,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // v5.0: 键值映射页面使用的设备列表（含输入设备）
     val allDevicesForKeyMapping = repository.getAllDevicesForKeyMapping()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // 控制中心多设备映射概览：全设备规则数与启用数（不随单设备选择变化）
+    val mappingCounts: StateFlow<Map<Long, MappingCount>> = repository.keyMappingDao
+        .getAllMappingsFlow()
+        .map { DeviceMappingStats.countByDevice(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     // 电量记录 (基于选中设备)
     val batteryRecords: StateFlow<List<BatteryRecord>> = _selectedDeviceId
@@ -214,7 +222,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             preferencesManager.keyMappingDeviceId.distinctUntilChanged().collect { id ->
                 _keyMappingDeviceId.value = id
-                if (id > 0) com.batteryanalyzer.keymap.KeyMappingManager.setCurrentDeviceId(id)
+                if (id > 0) com.batteryanalyzer.keymap.KeyMappingManager.switchToDevice(id)
             }
         }
         // 当选中的设备变化时，重新加载分析数据 + 同步该设备的阈值
@@ -699,6 +707,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setKeyMappingDeviceId(deviceId: Long) {
         _keyMappingDeviceId.value = deviceId
+        // 同步切换映射管理器当前设备，否则控制中心切换后运行态与 UI 仍指向旧设备
+        com.batteryanalyzer.keymap.KeyMappingManager.switchToDevice(deviceId)
         viewModelScope.launch {
             preferencesManager.setKeyMappingDeviceId(deviceId)
         }

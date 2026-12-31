@@ -5,13 +5,15 @@ import android.util.Log
 import com.batteryanalyzer.keymap.EvdevStream
 import com.batteryanalyzer.keymap.KeyCodeResolver
 import com.batteryanalyzer.keymap.KeyMappingManager
+import com.batteryanalyzer.util.ForegroundPackageResolver
+import com.batteryanalyzer.util.StylusAppExclusion
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import rikka.shizuku.Shizuku
 import java.lang.reflect.Method
 
 /**
- * 真笔键值监听：按用户选定的手势（双击 / 单击 / 长按）切换悬浮菜单。
+ * 真笔键值监听：按用户选定的手势（双击 / 单击）切换悬浮菜单。
  *
  * 设计要点：
  * - 无障碍层收不到 OEM 键（755 在 InputDispatcher 被系统消费），故走 evdev `getevent -t` 原始流；
@@ -40,6 +42,17 @@ object StylusKeyWatch {
     private const val MAX_RECENT_EVENTS = 6
 
     private val detector = StylusGestureDetector()
+
+    /** 前台应用屏蔽名单，由设置页写入并实时同步，避免手势热路径读 DataStore */
+    @Volatile
+    private var blockedPackages: Set<String> = emptySet()
+
+    fun setBlockedPackages(packages: Set<String>) {
+        blockedPackages = StylusAppExclusion.sanitize(packages)
+    }
+
+    /** 启动线程写入、UI 线程 stop() 读取，必须 volatile 保证中断时可见 */
+    @Volatile
     private var process: Process? = null
     private var thread: Thread? = null
     private var tickThread: Thread? = null
@@ -146,6 +159,21 @@ object StylusKeyWatch {
         if (!env.hasRealPen) {
             Log.d(TAG, "收到 ${gesture.title} 但未连接真笔，已忽略")
             return
+        }
+        // 用户屏蔽名单优先：命中时只记录并放行，不调用 toggleMenu，
+        // 也不停止监听（切到其他应用后仍须正常生效）。
+        if (blockedPackages.isNotEmpty()) {
+            val fg = try {
+                ForegroundPackageResolver.resolve()
+            } catch (t: Throwable) {
+                Log.w(TAG, "前台应用解析失败: ${t.message}")
+                null
+            }
+            if (StylusAppExclusion.isBlocked(fg, blockedPackages)) {
+                Log.d(TAG, "收到 ${gesture.title} 但前台 $fg 在屏蔽列表，已忽略")
+                post(onStatus, "已屏蔽：$fg 在前台，未切换悬浮菜单（${gesture.title}）")
+                return
+            }
         }
         val msg = StylusSimulator.toggleMenu(appCtx)
         post(onStatus, "$msg（${gesture.title}）")

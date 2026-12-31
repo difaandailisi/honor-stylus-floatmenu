@@ -184,6 +184,10 @@ object KeyMappingManager {
     private val _mappingsList = MutableStateFlow<List<DeviceKeyMapping>>(emptyList())
     val mappingsList: StateFlow<List<DeviceKeyMapping>> = _mappingsList.asStateFlow()
 
+    /** 全设备已启用映射：无障碍运行时拦截的唯一事实源，由 DB Flow 自动推送，与 UI 当前选中设备无关 */
+    private val _allEnabledMappings = MutableStateFlow<List<DeviceKeyMapping>>(emptyList())
+    val allEnabledMappings: StateFlow<List<DeviceKeyMapping>> = _allEnabledMappings.asStateFlow()
+
     /** 当前 UI 中正在编辑/学习的映射 ID (0 表示无) */
     private val _currentEditingMappingId = MutableStateFlow(0L)
     val currentEditingMappingId: StateFlow<Long> = _currentEditingMappingId.asStateFlow()
@@ -297,8 +301,15 @@ object KeyMappingManager {
 
     // ============ 初始化 ============
 
+    /** 进程级幂等门控：服务、Activity、设置页均可安全调用，避免重复订阅 Room Flow */
+    @Volatile
+    private var initialized = false
+
     fun init(context: Context) {
-        appContext = context.applicationContext
+        if (initialized) return
+        synchronized(this) {
+            if (initialized) return
+            appContext = context.applicationContext
         if (repository == null) {
             repository = BatteryRepository(context.applicationContext)
         }
@@ -321,6 +332,20 @@ object KeyMappingManager {
 
         initShizuku()
         refreshCustomKeyCodes()
+
+        // 全设备映射订阅：任何增删改/启停自动推送到运行时拦截链，
+        // 不再依赖「当前打开的设备页」，根治多设备只有最后一台生效的问题。
+        repository?.keyMappingDao?.getAllMappingsFlow()?.let { flow ->
+            dbScope.launch {
+                flow.collect { rows ->
+                    kotlinx.coroutines.withContext(Dispatchers.Main) {
+                        _allEnabledMappings.value = rows.filter { it.isEnabled }
+                    }
+                }
+            }
+        }
+            initialized = true
+        }
     }
 
     // ============ v5.1: 控制中心快捷操作 ============
@@ -614,10 +639,13 @@ object KeyMappingManager {
     }
 
     /**
-     * v6.0: 获取当前设备所有已启用的映射 (供无障碍服务使用)
+     * 获取全设备所有已启用的映射 (供无障碍服务使用)。
+     * 与当前 UI 选中的单台设备无关；DB Flow 尚未首次发射时回退到已加载的当前设备列表。
      */
     fun getEnabledMappings(): List<DeviceKeyMapping> {
-        return _mappingsList.value.filter { it.isEnabled && DeviceKeyMapping.isRuleReady(it) }
+        val all = _allEnabledMappings.value
+        val source = all.ifEmpty { _mappingsList.value.filter { it.isEnabled } }
+        return source.filter { DeviceKeyMapping.isRuleReady(it) }
     }
 
     /** 更新映射动作类型（注入目标键值 / 唤出软键盘） */

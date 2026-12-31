@@ -33,6 +33,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.batteryanalyzer.crash.CrashExitMonitor
 import com.batteryanalyzer.data.PreferencesManager
+import com.batteryanalyzer.keymap.KeyMappingManager
+import com.batteryanalyzer.stylus.StylusKeyWatch
 import com.batteryanalyzer.ui.screens.*
 import kotlinx.coroutines.launch
 import com.batteryanalyzer.ui.theme.*
@@ -48,6 +50,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 进程级初始化映射仓库：保证装新包/重启后，无障碍服务与 UI 收集前内存规则已就绪
+        KeyMappingManager.init(applicationContext)
         enableEdgeToEdge()
 
         setContent {
@@ -165,6 +169,14 @@ fun MainApp() {
     val onboardingDone by prefs.onboardingCompleted.collectAsState(initial = null)
     val scope = rememberCoroutineScope()
     var openSettingsAfterOnboarding by remember { mutableStateOf(false) }
+
+    // 真笔键值开关悬浮菜单的屏蔽应用名单：进程级订阅，不依赖用户是否进入设置页。
+    // 即使历史数据里含本应用包名也在同步前剔除，避免打开本 App 时手势被误屏蔽。
+    LaunchedEffect(Unit) {
+        prefs.stylusMenuBlockedApps.collect { raw ->
+            StylusKeyWatch.setBlockedPackages(raw - appContext.packageName)
+        }
+    }
 
     // 仅首次打开显示学习引导；完成后永久不再自动弹出（可在设置页手动重看）
     if (onboardingDone == false) {

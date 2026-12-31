@@ -126,6 +126,10 @@ adb shell dumpsys input_method | grep -E 'mShowInputRequested|mInputShown|mShowF
 
 > 与 V+ 串流本地输入法的区别：V+ 的 `SurfaceView` 无 Android `InputConnection`，走的是 `Game.toggleKeyboard()` → `StreamView.setTextInputEnabled(true)` → `RemoteImeController.kt`，与本项目的系统 IME 弹出是两条链路。
 
+### B07：745 诊断改为系统事实源（先诊断、不改动作）
+
+CGA-W00 真机 `dumpsys input_method --dump-priority CRITICAL` 的 `mImeTrackerService#History` 存在 `TYPE_SHOW - STATUS_SUCCESS / STATUS_CANCEL / STATUS_TIMEOUT / STATUS_FAIL` 与 `reason=...`、`mCurClient`、`mInputShown` 字段（历史 `STATUS_CANCEL` 涉及 `PHASE_SERVER_ABORT_SHOW_IME_POST_LAYOUT`、`PHASE_CLIENT_REPORT_REQUESTED_VISIBLE_TYPES` 等）。→ 745 触发后由 `ImeDiagnostic.scheduleAfterToggle()` 在后台 350ms 结算点通过进程内 `ServiceManager.getService("input_method")` + `IBinder.dumpAsync` 按需读一次快照（限时 250ms、512KB，不常驻轮询、不需要 adb/Shizuku），纯 JVM `ImeTrackerSnapshot.parse` 解析最近 8 条 `TYPE_SHOW` 与客户端状态并写入映射日志；诊断只读，不改变弹窗动作。对应 `ARCH-38`、`ImeTrackerSnapshotTest`。【真机取证】
+
 ---
 
 ## 4. 真笔手势与悬浮菜单
@@ -138,6 +142,8 @@ adb shell dumpsys input_method | grep -E 'mShowInputRequested|mInputShown|mShowF
 
 **菜单状态机**：真笔判定以系统 `honor_bt_pencil_connection_state >= 1` 为主、BLE 为辅，排除 A/C 模式伪造的 `conn=2`；`StylusSimulator` 是 `key_pencil_attach_state` / `attach_type` / `conn` 的唯一所有权人；手动切换后 5s 内看门狗不覆盖用户结果；禁止周期性盲目 `flipAttach` 制造 200ms 空窗闪烁。
 
+**前台应用屏蔽名单**：同一笔身手势在笔记类 App 顺手、在游戏或 V+ 串流中易误触。→ 在「真笔键值开关悬浮菜单」卡片内增加屏蔽应用 UI：一键「添加当前前台应用」+ 手动输入包名 + 应用名/包名列表与移除；名单唯一持久化源为 DataStore `KEY_STYLUS_MENU_BLOCKED_APPS`，由 `MainActivity` 进程级订阅同步到 `StylusKeyWatch.setBlockedPackages()`；`handleGesture` 调用 `toggleMenu` 前经纯 JVM `StylusAppExclusion.isBlocked` 判定，前台包名由 `ForegroundPackageResolver.resolve()` 双通道解析（无障碍在线时读 `rootInActiveWindow.packageName`，否则 Shizuku 瞬时命令读 `topResumedActivity`），解析失败按不屏蔽处理且不停监听。对应 `ARCH-40`、`StylusAppExclusionTest`。
+
 ---
 
 ## 5. UI、悬浮窗与桌面小组件
@@ -146,6 +152,8 @@ adb shell dumpsys input_method | grep -E 'mShowInputRequested|mInputShown|mShowF
 
 - **应用内截断**：`TYPE_APPLICATION_OVERLAY` 用 `WRAP_CONTENT` 宽度时，软键盘弹出导致测量被压窄，设备名硬裁切。→ 固定 `CARD_WIDTH_DP=116f` 并给 TextView 配 `ellipsize=END`，状态字号下限 11.sp。【实测】
 - **交互契约**：正确模型是「**长按关闭（900ms 零位移）、轻触即移动（2dp 阈值）**」，统一在 `FloatingBatteryService.handleTouch` 处理；曾把关闭挂在子 View 的 `OnLongClickListener` 上被父容器吞掉。拖动坐标同帧合并、每帧最多一次 `updateViewLayout`，窗口完整保留在屏幕内。【实测】
+- **老 BUG：桌面主页/全屏应用下出现看不见的边界、无法移动**：`onCreate()` 一次性缓存 `displayMetrics.widthPixels/heightPixels`，并用 `status_bar_height`/`navigation_bar_height` 静态资源推导 `minY/maxY/maxX`；平板横屏（3200×2136，ROTATION_270）与竖屏、Launcher 与全屏应用切换时，这套边界与真实屏幕不符，一拖就被 clamp 到假边界。叠加旧版 `initialWindowX + dx` 绝对基准，撞边后基准错位，反向拖动跳变或卡死。→ 改为每次现取 `WindowManager.currentWindowMetrics`，只保证窗口完整落在屏幕内（不再减静态系统栏估算值），并把拖动与 clamp 抽为纯 JVM `util/FloatingWindowGeometry.kt` 增量累加状态机，geometry 只保存已 clamp 的真实停点；新增 `ARCH-35` 守卫与 6 项回归单测防回退。【真机取证 + 实测】
+- **横竖屏/切应用仍漂移**：真机在完全不触摸屏幕时采样悬浮窗 `mAttrs`，`y` 仍从 `983 → 845 → 908` 自行变化，证明系统 `fitTypes=navigationBars captionBar systemOverlays` 会随 insets 重排窗口；且 `Service` 不是 Activity，系统不会自动回调 `onConfigurationChanged`，旋转后旧停点可能飞出屏幕。→ 显式 `registerComponentCallbacks` 并在配置变化时按相对比例重定位（`FloatingWindowGeometry.rescaleOnBoundsChanged`），`ACTION_DOWN` 只从真实停点 clamp，API 36+ 反射 `setFitTypes(0)` 关闭系统 insets 自动重排；新增 `ARCH-36` 守卫与 3 项回归单测。【真机取证 + 实测】
 - **品牌脱敏**：用户纠正「不要显示『手写笔 3』，要显示『Pencil 3』」。`DeviceDisplayNames.compact` 仅剥离 HONOR / HUAWEI / Magic / M 品牌词，**保留 Pencil 系列名与代数**；数据库与 BLE 原始名保持不变。【实测】
 
 ### B13 / B14 / B15：小组件、卡片阴影与使用状态
@@ -184,6 +192,10 @@ adb shell dumpsys input_method | grep -E 'mShowInputRequested|mInputShown|mShowF
 - **卸载丢配置**：Android 10+ 卸载默认静默清空私有目录，`AndroidManifest.xml` 必须声明 `android:hasFragileUserData="true"`；全量备份覆盖键值映射、偏好设置、手写笔设备、电量记录，带 schema 版本号，导入时校验版本与完整性，损坏文件不得覆盖现有配置。对应 `docs/rules/config-persistence.md`。
 - **扫不到已连接蓝牙手写笔**：已配对外设会停止广播，`BleManager.startScan` 必须调用 `addBondedDevices()` 合并 `getBondedDevices()`，以 `isBonded` 标记并优先排序，UI 显示「已配对」及直连入口。
 - **版本号同步**：`app/build.gradle.kts` 的 `versionName="3.0"`（`versionCode=10`）与设置页关于版本文本必须同步修改。
+- **多设备映射只有最后一台生效**：`KeyMappingManager.getEnabledMappings()` 原先只读 `_mappingsList`（当前打开的单设备），`KeyMappingService.onKeyEvent` 又只消费这个列表；控制中心还用单设备下拉，用户看不到其他设备的映射。且 `MainViewModel.setKeyMappingDeviceId()` 漏调 `switchToDevice()`，切换后运行态与 UI 指向不同设备。→ DAO 增 `getAllMappingsFlow()`，`KeyMappingManager` 订阅得到 `_allEnabledMappings` 作为全设备拦截事实源；`setKeyMappingDeviceId` 同步 `switchToDevice`；控制中心改为 `DeviceMappingStats.countByDevice` 多设备概览（每台显示规则数/启用数/生效状态，点击切换当前配置页）。对应 `ARCH-37`、`DeviceMappingStatsTest`。【真机取证 + 实测】
+- **全量复查四项隐性缺陷**：① `StylusSimScreen` 在 Compose 组合线程同步 `getInstalledPackages(0)+loadLabel`，已屏蔽列表每次重组调 `getApplicationInfo`，造成进入页面卡顿 → 改为 `Dispatchers.IO` 一次性加载并缓存应用名映射；② 手动输入包名可绕过应用选择器把本 App 自身录入屏蔽名单，历史数据同样未过滤 → 手动分支增加 `BlockedAppPicker.isSelectable`，`MainActivity` 同步前剔除自身包名；③ `StylusKeyWatch.process` 启动线程写、UI 线程 `stop()` 读却无 `@Volatile`，启动瞬间关开关可能漏杀 `getevent` 进程 → 补 `@Volatile`；④ `KeyMappingLogger.writeLog` 在 `flushPendingEntries()` 清空队列与 `flushScheduled.set(false)` 之间存在丢失唤醒窗口，最后一条日志可能滞留内存 → `set(false)` 后双重检查并补调度。对应 `ARCH-45`、`AGENTS.md` 不变量 35。【静态复查 + 守卫验证】
+- **745 唤出软键盘在 Android 17 / 荣耀上无法可靠工作 → 隐藏 UI 入口、保留底层代码**：修复多窗口可编辑节点搜索后，launcher 搜索框 `AutoCompleteTextView` 重聚焦已成功（`clear=true, focus=true`），但系统侧仍无新 `TYPE_SHOW`；V+ 主画面无障碍树仅 11 个 `SurfaceView` 节点、无可编辑目标。纸飞工作台 1×1 透明窗与 V+ 131×131 小窗均属前台 Activity 自有子窗口（持有窗口 token 与 `InputConnection`），第三方无障碍服务挂 `TYPE_APPLICATION_OVERLAY` 输入窗会被 Android 10+ 拒绝 showSoftInput，即便强行聚焦也会把输入送往本 App 而非 V+ 远端。→ 按用户 2026-12-31 决定，隐藏设置页软键盘卡片、映射页一键配置按钮与「⌨️ 弹出软键盘」动作选项、引导页举例；保留 `SoftKeyboardHelper` / `SoftKeyboardToggle` / `ImeDiagnostic` / `ImeTrackerSnapshot` 与 `ACTION_SHOW_SOFT_KEYBOARD` 运行时兼容，不擅改用户已保存旧规则。对应 `ARCH-44`、`AGENTS.md` 不变量 34。【真机取证 + 用户确认】
+- **745 映射命中但软键盘完全弹不出 / 诊断恒为 `recentShow=[]`**：真机 logcat 显示 745 每次都命中映射 ID 1、`showMode=2→2(set=true)`、`show_ime_with_hard_keyboard=1`，却停在 `聚焦节点不可编辑(android.view.SurfaceView)`；`dumpsys window windows` 证实 V+ 前台有全屏 2136×3200 SurfaceView 与 131×131 透明子窗口两个 Game 窗口，`uiautomator dump` 仅 11 个节点且唯一 focused 节点是 SurfaceView。根因有两层：① `SoftKeyboardHelper.refocusEditableNode` 只看 `rootInActiveWindow`，漏掉其余应用窗口中的可编辑节点；② `ImeDiagnostic` 读取超时 250ms 短于完整 CRITICAL dump（约 126KB / 2021 行，History 段在约 880 行），导致日志假阴性。→ 改为遍历 `service.windows` 全部 `TYPE_APPLICATION` 窗口并检查 `isEditable`，读取超时放宽到 2500ms / 1MB。对应 `ARCH-39`、`ARCH-38` 超时守卫。能力边界：若前台无障碍树完全没有可编辑节点（V+ 未开启「本地输入法」时的纯 SurfaceView），App 侧无法仅凭无障碍唤起软键盘，须先由 V+ 自身进入输入状态。【真机取证 + logcat 实测】
 
 ---
 
@@ -203,8 +215,8 @@ adb shell dumpsys input_method | grep -E 'mShowInputRequested|mInputShown|mShowF
 本研究把踩过的坑前置为三层可重复验证的护栏：
 
 1. **架构/类型约束**：`KeyRef(space, code)` 隔离 `AndroidKeyCode` / `EvdevCode` / `HidUsage`；`StylusGestureDetector`、`SoftKeyboardToggle`、`WidgetDeviceSelector`、`StylusUsageStateTracker` 均为纯 JVM 状态机，不依赖 Android 运行时。
-2. **静态守卫与单测**：`python scripts/check-architecture.py` 共 36 项 blocking 检查（含 `ARCH-34` 文档一致性守卫），纯 JVM 单测 46 项全绿；`ARCH-00` 守卫自测防止规则退化成假阴性。
-3. **项目宪法**：`AGENTS.md` 不变量 1–28 固化单一真相源、线程所有权、键码语义与**调研范围边界**（拉取/反编译第三方 APK 必须先获明确授权），`docs/rules/` 四份专题规则按需核对。
+2. **静态守卫与单测**：`python scripts/check-architecture.py` 共 47 项 blocking 检查（含 `ARCH-34` 文档一致性守卫、`ARCH-35/36` 悬浮窗动态边界与配置变化守卫、`ARCH-37` 多设备映射全局生效、`ARCH-38` 745 只读诊断与快照超时、`ARCH-39` 745 SHOW 多窗口可编辑节点搜索、`ARCH-40` 真笔悬浮菜单应用屏蔽、`ARCH-41` 快速纯 JVM 单测命令覆盖全量非 Robolectric 测试类、`ARCH-42` 屏蔽应用列表选择、`ARCH-43` 映射仓库进程级初始化、`ARCH-44` 软键盘入口隐藏、`ARCH-45` 全量复查四项防回退），纯 JVM 单测 69 项全绿；`ARCH-00` 守卫自测防止规则退化成假阴性。
+3. **项目宪法**：`AGENTS.md` 不变量 1–35 固化单一真相源、线程所有权、键码语义与**调研范围边界**（拉取/反编译第三方 APK 必须先获明确授权），`docs/rules/` 四份专题规则按需核对。
 
 ---
 

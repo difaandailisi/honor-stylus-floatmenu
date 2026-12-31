@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -34,6 +35,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -62,6 +64,8 @@ import com.batteryanalyzer.stylus.StylusKeyWatch
 import com.batteryanalyzer.stylus.StylusSimulator
 import com.batteryanalyzer.stylus.StylusTriggerGesture
 import com.batteryanalyzer.stylus.StylusVendorSystem
+import com.batteryanalyzer.util.BlockedAppPicker
+import com.batteryanalyzer.util.StylusAppExclusion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import com.batteryanalyzer.ui.theme.ChargingGreen
@@ -101,6 +105,30 @@ fun StylusSimScreen(onBack: () -> Unit = {}) {
     val recentStylusEvents by StylusKeyWatch.recentEvents.collectAsState()
     var stylusWatchMsg by remember { mutableStateOf<String?>(null) }
     val prefs = remember(context.applicationContext) { PreferencesManager(context.applicationContext) }
+    val blockedApps by prefs.stylusMenuBlockedApps.collectAsState(initial = emptySet())
+    var blockPackageInput by remember { mutableStateOf("") }
+    var showAppPicker by remember { mutableStateOf(false) }
+    var appSearch by remember { mutableStateOf("") }
+    // 已安装应用列表只加载一次且必须在 IO 线程执行；getInstalledPackages/loadLabel 是跨进程
+    // Binder 批量调用，放在 Compose 组合线程会造成进入本页时明显卡顿。
+    var installedApps by remember { mutableStateOf(emptyList<BlockedAppPicker.AppItem>()) }
+    var appLabelCache by remember { mutableStateOf(emptyMap<String, String>()) }
+    LaunchedEffect(context.applicationContext) {
+        val appCtx = context.applicationContext
+        val (filtered, cache) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val pm = appCtx.packageManager
+            val items = pm.getInstalledPackages(0).mapNotNull { info ->
+                val label = try {
+                    info.applicationInfo?.loadLabel(pm)?.toString().orEmpty()
+                } catch (_: Throwable) { "" }
+                BlockedAppPicker.AppItem(info.packageName.orEmpty(), label)
+            }
+            BlockedAppPicker.filter(items, appCtx.packageName, "") to
+                items.associate { StylusAppExclusion.normalize(it.packageName) to it.label }
+        }
+        installedApps = filtered
+        appLabelCache = cache
+    }
     val savedGestureId by prefs.stylusMenuGesture.collectAsState(initial = StylusTriggerGesture.DEFAULT.id)
     var selectedGesture by remember { mutableStateOf(StylusTriggerGesture.fromId(savedGestureId)) }
     val scope = rememberCoroutineScope()
@@ -412,6 +440,146 @@ fun StylusSimScreen(onBack: () -> Unit = {}) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(stylusWatchMsg!!, fontSize = 11.sp, color = colors.textSecondary)
                 }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    "屏蔽应用（前台时不触发）",
+                    fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    "名单中的应用在前台时，笔身手势不会切换悬浮菜单；切到其他应用后照常生效。" +
+                        "适合游戏、V+ 串流或不希望被打断的阅读场景。",
+                    fontSize = 11.sp, color = colors.textSecondary, lineHeight = 16.sp
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { showAppPicker = !showAppPicker },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(if (showAppPicker) "收起应用列表" else "从已安装应用选择", fontSize = 12.sp) }
+
+                if (showAppPicker) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = appSearch,
+                        onValueChange = { appSearch = it },
+                        label = { Text("搜索应用名或包名", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val visibleApps = BlockedAppPicker.filter(
+                        installedApps,
+                        context.applicationContext.packageName,
+                        appSearch
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        if (visibleApps.isEmpty()) {
+                            Text("没有匹配的应用", fontSize = 11.sp, color = colors.textSecondary)
+                        }
+                        visibleApps.forEach { app ->
+                            val alreadyBlocked = blockedApps.contains(StylusAppExclusion.normalize(app.packageName))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (!BlockedAppPicker.isSelectable(
+                                                app.packageName,
+                                                context.applicationContext.packageName
+                                            )
+                                        ) return@clickable
+                                        scope.launch(Dispatchers.IO) {
+                                            prefs.addStylusMenuBlockedApp(app.packageName)
+                                        }
+                                        stylusWatchMsg = "已添加屏蔽：${app.label.ifBlank { app.packageName }}"
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        app.label.ifBlank { app.packageName },
+                                        fontSize = 12.sp,
+                                        color = if (alreadyBlocked) colors.textSecondary else colors.textPrimary
+                                    )
+                                    Text(app.packageName, fontSize = 11.sp, color = colors.textSecondary)
+                                }
+                                if (alreadyBlocked) {
+                                    Text("已屏蔽", fontSize = 11.sp, color = ChargingGreen)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = blockPackageInput,
+                        onValueChange = { blockPackageInput = it },
+                        label = { Text("按包名屏蔽", fontSize = 11.sp) },
+                        placeholder = { Text("如 com.limelight.vplus_debug", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    TextButton(
+                        onClick = {
+                            val clean = StylusAppExclusion.sanitize(listOf(blockPackageInput))
+                            if (clean.isEmpty()) {
+                                stylusWatchMsg = "请输入有效包名（如 com.example.app）"
+                            } else {
+                                val pkg = clean.first()
+                                if (!BlockedAppPicker.isSelectable(
+                                        pkg,
+                                        context.applicationContext.packageName
+                                    )
+                                ) {
+                                    stylusWatchMsg = "不能屏蔽本应用自身"
+                                } else {
+                                    scope.launch(Dispatchers.IO) { prefs.addStylusMenuBlockedApp(pkg) }
+                                    blockPackageInput = ""
+                                    stylusWatchMsg = "已添加屏蔽：$pkg"
+                                }
+                            }
+                        }
+                    ) { Text("添加") }
+                }
+
+                if (blockedApps.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        blockedApps.sorted().forEach { pkg ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        appLabelCache[StylusAppExclusion.normalize(pkg)] ?: pkg,
+                                        fontSize = 12.sp, color = colors.textPrimary
+                                    )
+                                    Text(pkg, fontSize = 11.sp, color = colors.textSecondary)
+                                }
+                                TextButton(
+                                    onClick = {
+                                        scope.launch(Dispatchers.IO) {
+                                            prefs.removeStylusMenuBlockedApp(pkg)
+                                        }
+                                    }
+                                ) { Text("移除", fontSize = 11.sp) }
+                            }
+                        }
+                    }
+                }
+
                 // 实时事件采样：让用户直接看到真机笔身到底上报了什么，避免盲调阈值
                 if (stylusWatchActive) {
                     Spacer(modifier = Modifier.height(8.dp))
@@ -697,3 +865,4 @@ private fun StatusBanner(
         }
     }
 }
+

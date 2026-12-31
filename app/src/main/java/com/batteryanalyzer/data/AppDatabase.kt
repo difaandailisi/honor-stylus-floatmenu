@@ -365,6 +365,10 @@ interface DeviceKeyMappingDao {
     @Query("SELECT * FROM device_key_mappings WHERE deviceId = :deviceId AND isEnabled = 1 ORDER BY id ASC")
     suspend fun getEnabledMappings(deviceId: Long): List<DeviceKeyMapping>
 
+    /** 全设备映射表（跨所有设备）：运行时无障碍拦截与控制中心概览的唯一事实源，增删改自动推送 */
+    @Query("SELECT * FROM device_key_mappings ORDER BY id ASC")
+    fun getAllMappingsFlow(): Flow<List<DeviceKeyMapping>>
+
     @Insert
     suspend fun insert(mapping: DeviceKeyMapping): Long
 

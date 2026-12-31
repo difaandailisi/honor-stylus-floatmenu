@@ -23,12 +23,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.batteryanalyzer.LocalAppColors
 import com.batteryanalyzer.data.PreferencesManager
 import com.batteryanalyzer.keymap.KeyMappingManager
 import com.batteryanalyzer.ui.theme.*
+import com.batteryanalyzer.util.DeviceDisplayNames
+import com.batteryanalyzer.util.DeviceMappingStats
+import com.batteryanalyzer.util.MappingCount
 import com.batteryanalyzer.viewmodel.MainViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -366,31 +370,7 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // 实体键盘连接时唤出软键盘
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = colors.card),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Text("⌨️ 实体键盘下唤出软键盘",
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 15.sp, color = colors.textPrimary)
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                "系统开关 show_ime_with_hard_keyboard 当前为「${if (com.batteryanalyzer.keymap.SoftKeyboardHelper.isSystemOptionEnabled(context)) "已开启" else "未开启"}」。" +
-                                    "要把某个按键映射成「弹出软键盘」，请到「键值映射」页选中设备后点「⚡ 一键配置：745 语音键 → 弹出软键盘」，" +
-                                    "或在映射卡片「触发动作」选「⌨️ 弹出软键盘」并打开锁定开关（仅实体/蓝牙键盘连接时生效）。" +
-                                    "760（? / 荣耀搜索）被系统层消费，无法作为触发键。",
-                                fontSize = 11.sp, color = colors.textSecondary, lineHeight = 16.sp
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            OutlinedButton(
-                                onClick = { backupMsg = com.batteryanalyzer.keymap.SoftKeyboardHelper.show(context) },
-                                modifier = Modifier.fillMaxWidth()
-                            ) { Text("唤出软键盘") }
-                        }
-                    }
+                    // 745 唤出软键盘入口已按用户决定隐藏；底层代码保留以便日后系统行为变化时恢复
 
                     Spacer(modifier = Modifier.height(16.dp))
                     HorizontalDivider(color = DischargingOrange.copy(alpha = 0.2f))
@@ -539,9 +519,8 @@ fun ControlCenterSection(
     val keyMappingEnabled by viewModel.keyMappingEnabled.collectAsState()
     val keyMappingDeviceId by viewModel.keyMappingDeviceId.collectAsState()
     val allDevicesForKeyMapping by viewModel.allDevicesForKeyMapping.collectAsState()
-
-    var showDeviceDropdown by remember { mutableStateOf(false) }
-    val selectedDevice = allDevicesForKeyMapping.find { it.id == keyMappingDeviceId }
+    val mappingCounts by viewModel.mappingCounts.collectAsState()
+    val totalEnabledRules = DeviceMappingStats.totalEnabled(mappingCounts)
 
     Text("控制中心", fontWeight = FontWeight.Bold, fontSize = 15.sp,
         color = PrimaryBlue, modifier = Modifier.padding(bottom = 8.dp))
@@ -580,9 +559,14 @@ fun ControlCenterSection(
             HorizontalDivider(color = colors.textSecondary.copy(alpha = 0.1f))
             Spacer(modifier = Modifier.height(12.dp))
 
-            // 设备选择
-            Text("映射目标设备", fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
-                color = colors.textPrimary, modifier = Modifier.padding(bottom = 8.dp))
+            // 多设备映射概览：所有设备同时可见，已启用规则跨设备同时生效
+            Text("多设备映射概览", fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                color = colors.textPrimary, modifier = Modifier.padding(bottom = 4.dp))
+            Text(
+                "共 ${allDevicesForKeyMapping.size} 台设备 · $totalEnabledRules 条规则生效中（全部设备同时生效）",
+                fontSize = 11.sp, color = colors.textSecondary,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
 
             if (allDevicesForKeyMapping.isEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -593,99 +577,69 @@ fun ControlCenterSection(
                         fontSize = 13.sp, color = colors.textSecondary)
                 }
             } else {
-                // 当前选中的设备显示
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showDeviceDropdown = !showDeviceDropdown }
-                        .padding(vertical = 8.dp, horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val icon = if (selectedDevice?.isInputDevice == true) "⌨️" else "🔵"
-                    Text(icon, fontSize = 16.sp)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            selectedDevice?.displayName ?: "未选择设备",
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 14.sp,
-                            color = colors.textPrimary
-                        )
-                        Text(
-                            if (selectedDevice != null) {
-                                if (selectedDevice!!.isBleDevice) "BLE设备"
-                                else "输入设备"
-                            } else "点击选择",
-                            fontSize = 11.sp, color = colors.textSecondary
-                        )
-                    }
-                    Icon(
-                        if (showDeviceDropdown) Icons.Default.ArrowDropUp else Icons.Default.ArrowDropDown,
-                        contentDescription = null,
-                        tint = colors.textSecondary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-
-                // 设备下拉列表
-                if (showDeviceDropdown) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Column(
+                allDevicesForKeyMapping.forEach { device ->
+                    val count = mappingCounts[device.id] ?: MappingCount(0, 0)
+                    val isCurrent = device.id == keyMappingDeviceId
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clickable {
+                                viewModel.setKeyMappingDeviceId(device.id)
+                                Toast.makeText(
+                                    context,
+                                    "已切换至 ${DeviceDisplayNames.compact(device.displayName)}，可在「键值映射」页配置",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
                             .background(
-                                color = colors.background,
+                                if (isCurrent) PrimaryBlue.copy(alpha = 0.08f)
+                                else androidx.compose.ui.graphics.Color.Transparent,
                                 shape = RoundedCornerShape(8.dp)
                             )
-                            .padding(4.dp)
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        allDevicesForKeyMapping.forEach { device ->
-                            val isSelected = device.id == keyMappingDeviceId
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        viewModel.setKeyMappingDeviceId(device.id)
-                                        showDeviceDropdown = false
-                                    }
-                                    .background(
-                                        if (isSelected) PrimaryBlue.copy(alpha = 0.08f)
-                                        else androidx.compose.ui.graphics.Color.Transparent,
-                                        shape = RoundedCornerShape(6.dp)
-                                    )
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                val devIcon = if (device.isInputDevice) "⌨️" else "🔵"
-                                Text(devIcon, fontSize = 14.sp)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    device.displayName,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (isSelected) PrimaryBlue else colors.textPrimary,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    if (device.isInputDevice) "输入" else "BLE",
-                                    fontSize = 11.sp,
-                                    color = colors.textSecondary.copy(alpha = 0.6f)
-                                )
-                                if (isSelected) {
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Icon(Icons.Default.Check, null, tint = PrimaryBlue,
-                                        modifier = Modifier.size(16.dp))
-                                }
-                            }
+                        val icon = if (device.isInputDevice) "⌨️" else "🔵"
+                        Text(icon, fontSize = 16.sp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                DeviceDisplayNames.compact(device.displayName),
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 14.sp,
+                                color = if (isCurrent) PrimaryBlue else colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                if (device.isInputDevice) "输入设备" else "BLE设备",
+                                fontSize = 11.sp, color = colors.textSecondary
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                "${count.enabled}/${count.total} 条启用",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (count.isActive && keyMappingEnabled) PrimaryBlue else colors.textSecondary
+                            )
+                            Text(
+                                when {
+                                    count.total == 0 -> "未配置"
+                                    !keyMappingEnabled -> "总开关停用"
+                                    count.isActive -> "生效中"
+                                    else -> "未启用"
+                                },
+                                fontSize = 11.sp, color = colors.textSecondary
+                            )
                         }
                     }
                 }
 
-                // 提示说明
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    "选择设备后，启用键值映射开关。此时手写笔按键将被映射为自定义功能。\n" +
-                    "可在「键值映射」页面配置具体映射规则。",
+                    "点击设备切换当前配置页；每台设备已启用的规则会同时生效，无需逐台选择。\n" +
+                    "可在「键值映射」页面为每台设备单独配置规则。",
                     fontSize = 11.sp,
                     color = colors.textSecondary.copy(alpha = 0.7f),
                     lineHeight = 15.sp

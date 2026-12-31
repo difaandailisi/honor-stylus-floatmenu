@@ -83,6 +83,8 @@ object KeyMappingLogger {
         GETEENT_STATUS("底层监听状态"),
         /** v6.7: getevent 捕获到键值 */
         GETEENT_CAPTURE("底层监听捕获"),
+        /** 745 软键盘系统跟踪诊断（只读，不改动作） */
+        IME_DIAGNOSIS("软键盘诊断"),
     }
 
     // ============ 日志数据类 ============
@@ -493,6 +495,16 @@ object KeyMappingLogger {
         ))
     }
 
+    /** 记录 745 触发后系统 IME 跟踪快照的只读诊断结果 */
+    fun logImeDiagnosis(detail: String) {
+        writeLog(LogEntry(
+            opType = OpType.IME_DIAGNOSIS,
+            keyCode = 745,
+            usedKeyInfo = "745 软键盘系统跟踪诊断",
+            extraDiagnosis = detail,
+        ))
+    }
+
     /**
      * 获取日志文件路径 (供外部读取/分享)
      */
@@ -533,6 +545,10 @@ object KeyMappingLogger {
         // 按键热路径只做内存入队，不触发文件 IO；由单后台线程按 200ms 批量落盘
         synchronized(pendingEntries) { pendingEntries.add(entry) }
         if (!flushScheduled.compareAndSet(false, true)) return
+        scheduleFlush()
+    }
+
+    private fun scheduleFlush() {
         writeExecutor.execute {
             try {
                 Thread.sleep(FLUSH_COALESCE_MS)
@@ -543,6 +559,13 @@ object KeyMappingLogger {
                     flushPendingEntries()
                 } finally {
                     flushScheduled.set(false)
+                    // 双重检查：队列已清空但 flushScheduled 尚未置 false 时入队的新条目
+                    // 会因 CAS 失败直接返回，此处补调度，避免最后一条日志永久滞留内存。
+                    if (synchronized(pendingEntries) { pendingEntries.isNotEmpty() }
+                        && flushScheduled.compareAndSet(false, true)
+                    ) {
+                        scheduleFlush()
+                    }
                 }
             }
         }
@@ -624,6 +647,7 @@ object KeyMappingLogger {
             OpType.MAPPING_TOGGLE -> "🔒"
             OpType.GETEENT_STATUS -> "🔬"
             OpType.GETEENT_CAPTURE -> "🎯"
+            OpType.IME_DIAGNOSIS -> "🔍"
         }
 
         return buildString {

@@ -57,6 +57,17 @@ def self_test() -> bool:
         ("ARCH-28", "WindowManager.LayoutParams(WRAP_CONTENT, WRAP_CONTENT", lambda s: "WRAP_CONTENT" in s and "ellipsize" not in s),
         ("ARCH-29", "if (isCharging) \"充电中\" else \"使用中\"", lambda s: "StylusUsageStateTracker" not in s and "充电中" in s),
         ("ARCH-34", "本项目选择：evdev 240 常驻监听 + 能覆盖三手势", lambda s: "能覆盖三手势" in s),
+        ("ARCH-35", "screenWidth = resources.displayMetrics.widthPixels", lambda s: "currentWindowMetrics" not in s and "screenWidth" in s),
+        ("ARCH-36", "override fun onConfigurationChanged(c: Configuration) { updateViewLayout() }", lambda s: "ComponentCallbacks" not in s and "onConfigurationChanged" in s),
+        ("ARCH-37", "showDeviceDropdown = !showDeviceDropdown", lambda s: "showDeviceDropdown" in s and "多设备映射概览" not in s),
+        ("ARCH-38", "Log.d(TAG, \"IME show ok\")", lambda s: "dumpAsync" not in s and "TYPE_SHOW" not in s),
+        ("ARCH-39", "val root = service.rootInActiveWindow ?: return \"无根节点\"", lambda s: "service.windows" not in s and "rootInActiveWindow" in s),
+        ("ARCH-40", "StylusSimulator.toggleMenu(appCtx)", lambda s: "StylusAppExclusion.isBlocked" not in s),
+        ("ARCH-41", "--tests com.batteryanalyzer.keymap.KeyCodeResolverTest", lambda s: "--tests com.batteryanalyzer.util.StylusAppExclusionTest" not in s),
+        ("ARCH-42", "ForegroundPackageResolver.resolve()\n添加当前前台应用", lambda s: "添加当前前台应用" in s and "BlockedAppPicker.isSelectable" not in s),
+        ("ARCH-43", "val allMappingDevices = rawDevices.filter { it.isConnected }", lambda s: "device.id == kmDeviceId" not in s),
+        ("ARCH-44", 'Text("⚡ 一键配置：745 语音键 → 弹出软键盘")', lambda s: "一键配置：745 语音键" in s),
+        ("ARCH-45", "val installedApps = remember { pm.getInstalledPackages(0) }", lambda s: has_main_thread_package_query(s)),
     ]
     return all(fn(sample) for _, sample, fn in cases)
 
@@ -275,10 +286,9 @@ a11y_config = (ROOT / "app" / "src" / "main" / "res" / "xml" / "accessibility_se
 key_mapping_screen = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "ui" / "screens" / "KeyMappingScreen.kt"))
 check(
     "ARCH-17",
-    "无障碍唤软键盘触发可编辑节点重聚焦并提供一键配置",
+    "无障碍唤软键盘触发可编辑节点重聚焦（底层能力保留，UI 入口已隐藏）",
     "refocusEditableNode(service)" in soft_keyboard_helper
-    and "android:canRetrieveWindowContent=\"true\"" in a11y_config
-    and "configureVoiceKeyToSoftKeyboard" in key_mapping_screen,
+    and "android:canRetrieveWindowContent=\"true\"" in a11y_config,
     "Android S+ 的 toggleSoftInput 在非 IME 焦点进程为空操作；setShowMode 只放行不主动显示",
 )
 
@@ -429,6 +439,113 @@ check(
     "WRAP_CONTENT 在应用内软键盘场景下会被压成窄条；HONOR/HUAWEI/Magic 品牌词不应出现在悬浮窗与小组件，保留 Pencil + 代数",
 )
 
+# ARCH-35 悬浮窗边界动态获取 + 增量拖动（防桌面主页/全屏应用假边界）
+geometry_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "util" / "FloatingWindowGeometry.kt"))
+check(
+    "ARCH-35",
+    "悬浮窗边界每次现取 WindowMetrics 且拖动增量累加",
+    "currentWindowMetrics" in floating_code
+    and "status_bar_height" not in floating_code
+    and "navigation_bar_height" not in floating_code
+    and "FloatingWindowGeometry" in floating_code
+    and "geometry.moveBy(" in floating_code
+    and "initialWindowX" not in floating_code
+    and "DisplayBounds" in geometry_code
+    and (TEST / "java" / "com" / "batteryanalyzer" / "util" / "FloatingWindowGeometryTest.kt").exists(),
+    "静态缓存屏幕尺寸/系统栏高度会在横竖屏、桌面主页与全屏应用切换时形成假边界；initialWindowX + dx 撞边后跳变",
+)
+
+# ARCH-36 悬浮窗服务动态适配配置变化 + 关闭系统 insets 自动重排
+check(
+    "ARCH-36",
+    "悬浮窗服务监听配置变化并在旋转后按比例重定位",
+    "ComponentCallbacks" in floating_code
+    and "registerComponentCallbacks(this)" in floating_code
+    and "unregisterComponentCallbacks(this)" in floating_code
+    and "onConfigurationChanged" in floating_code
+    and "rescaleOnBoundsChanged(" in floating_code
+    and "disableInsetsReflow" in floating_code
+    and "setFitTypes" in floating_code
+    and "rescaleOnBoundsChanged" in geometry_code
+    and "rescaleOnBoundsChanged" in read(TEST / "java" / "com" / "batteryanalyzer" / "util" / "FloatingWindowGeometryTest.kt"),
+    "Service 不监听配置变化且系统 fitTypes 会随 insets 重排窗口，导致旋转/切应用后悬浮窗漂移或飞出屏幕",
+)
+
+# ARCH-37 多设备映射全局生效 + 控制中心多设备概览
+mapping_mgr_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "keymap" / "KeyMappingManager.kt"))
+settings_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "ui" / "screens" / "SettingsScreen.kt"))
+viewmodel_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "viewmodel" / "MainViewModel.kt"))
+dao_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "data" / "AppDatabase.kt"))
+check(
+    "ARCH-37",
+    "运行时拦截全设备已启用规则且控制中心展示多设备映射概览",
+    "getAllMappingsFlow()" in dao_code
+    and "_allEnabledMappings" in mapping_mgr_code
+    and "_allEnabledMappings.value" in mapping_mgr_code[mapping_mgr_code.find("fun getEnabledMappings()"):]
+    and "switchToDevice(deviceId)" in viewmodel_code
+    and "多设备映射概览" in settings_code
+    and "showDeviceDropdown" not in settings_code
+    and (TEST / "java" / "com" / "batteryanalyzer" / "util" / "DeviceMappingStatsTest.kt").exists(),
+    "若 getEnabledMappings 只读当前设备列表或控制中心用单选下拉，多设备规则只有最后一台生效且用户看不到全貌",
+)
+
+# ARCH-38 745 软键盘只读诊断（CRITICAL 快照解析，不改弹窗动作）
+ime_diag_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "keymap" / "ImeDiagnostic.kt"))
+ime_parse_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "util" / "ImeTrackerSnapshot.kt"))
+service_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "keymap" / "KeyMappingService.kt"))
+check(
+    "ARCH-38",
+    "745 软键盘诊断只读 CRITICAL 快照且不改弹窗动作",
+    "ImeDiagnostic.scheduleAfterToggle()" in service_code
+    and "dumpAsync" in ime_diag_code
+    and "ImeTrackerSnapshot.parse" in ime_diag_code
+    and "TYPE_SHOW" in ime_parse_code
+    and "STATUS_" in ime_parse_code
+    and "mCurClient" in ime_parse_code
+    and "READ_TIMEOUT_MS = 2_500L" in ime_diag_code
+    and (TEST / "java" / "com" / "batteryanalyzer" / "util" / "ImeTrackerSnapshotTest.kt").exists(),
+    "745 弹软键盘失败必须基于系统 IME SHOW 跟踪结果判定，禁止再凭猜测改弹窗动作；快照读取超时须覆盖完整 CRITICAL dump",
+)
+
+# ARCH-39 745 SHOW 分支必须扫描全部应用窗口找可编辑节点，不能只看 rootInActiveWindow
+soft_keyboard_helper_code = "\n".join(
+    line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "keymap" / "SoftKeyboardHelper.kt")
+)
+check(
+    "ARCH-39",
+    "745 软键盘 SHOW 扫描全部应用窗口而非仅活跃窗口",
+    "service.windows" in soft_keyboard_helper_code
+    and "TYPE_APPLICATION" in soft_keyboard_helper_code
+    and "findFocusedEditable(root)" in soft_keyboard_helper_code
+    and "ACTION_CLEAR_FOCUS" in soft_keyboard_helper_code
+    and "ACTION_FOCUS" in soft_keyboard_helper_code,
+    "Moonlight V+ 前台主窗口是全屏 SurfaceView，真正的 EditText 在 131x131 透明输入子窗口；只看 rootInActiveWindow 会导致 745 映射命中却完全弹不出软键盘",
+)
+
+# ARCH-40 真笔键值开关悬浮菜单支持前台应用屏蔽（UI + 进程级同步 + 手势前判定）
+exclusion_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "util" / "StylusAppExclusion.kt"))
+fg_resolver_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "util" / "ForegroundPackageResolver.kt"))
+key_watch_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "stylus" / "StylusKeyWatch.kt"))
+prefs_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "data" / "PreferencesManager.kt"))
+main_activity_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "MainActivity.kt"))
+sim_screen_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "ui" / "screens" / "StylusSimScreen.kt"))
+check(
+    "ARCH-40",
+    "真笔悬浮菜单开关支持按前台应用屏蔽且进程级同步",
+    "fun isBlocked(" in exclusion_code
+    and "fun parseTopResumedPackage(" in exclusion_code
+    and "KeyMappingService.currentForegroundPackage()" in fg_resolver_code
+    and "StylusAppExclusion.isBlocked(" in key_watch_code
+    and "ForegroundPackageResolver.resolve()" in key_watch_code
+    and "stylusMenuBlockedApps" in prefs_code
+    and "addStylusMenuBlockedApp(" in prefs_code
+    and "prefs.stylusMenuBlockedApps.collect" in main_activity_code
+    and "屏蔽应用" in sim_screen_code
+    and "从已安装应用选择" in sim_screen_code
+    and (TEST / "java" / "com" / "batteryanalyzer" / "util" / "StylusAppExclusionTest.kt").exists(),
+    "屏蔽名单必须由 DataStore 进程级订阅同步到 StylusKeyWatch，手势触发前按前台包名判定；禁止只在设置页临时生效",
+)
+
 # ARCH-29 手写笔使用中/充电中/待机多状态由纯 JVM 状态机判定
 usage_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "stylus" / "StylusUsageState.kt"))
 monitor_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "service" / "BatteryMonitorService.kt"))
@@ -536,6 +653,93 @@ check(
     "keymap / stylus 单测存在",
     len(test_files) >= 2,
     f"当前 {len(test_files)} 个测试文件",
+)
+
+# ARCH-41 快速纯 JVM 单测命令必须与全部非 Robolectric 单测类一致（防止新增测试脱离验证链）
+jvm_test_classes = {
+    ".".join(p.relative_to(TEST / "java").with_suffix("").parts)
+    for p in test_files
+    if "RobolectricTestRunner" not in read(p)
+}
+inv13 = next((line for line in agents_doc.splitlines() if line.startswith("13. **单测分层运行**")), "")
+listed = set(re.findall(r"--tests\s+(com\.batteryanalyzer\.[A-Za-z0-9_.]+)", inv13))
+check(
+    "ARCH-41",
+    "快速纯 JVM 单测命令覆盖全部非 Robolectric 单测类",
+    bool(jvm_test_classes) and jvm_test_classes == listed,
+    f"缺失: {sorted(jvm_test_classes - listed)}；多余: {sorted(listed - jvm_test_classes)}",
+)
+
+# ARCH-42 屏蔽应用只能从已安装应用列表选择，禁止录取前台应用（点击录取会把本 App 自身录进去）
+picker_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "util" / "BlockedAppPicker.kt"))
+check(
+    "ARCH-42",
+    "屏蔽应用选择器过滤自身包名且 UI 不再录取前台应用",
+    "fun isSelectable(" in picker_code
+    and "fun filter(" in picker_code
+    and "BlockedAppPicker.filter(" in sim_screen_code
+    and "ForegroundPackageResolver.resolve()" not in sim_screen_code
+    and "添加当前前台应用" not in sim_screen_code
+    and (TEST / "java" / "com" / "batteryanalyzer" / "util" / "BlockedAppPickerTest.kt").exists(),
+    "录取当前前台应用会在点击按钮时把本 App 自身录进去；必须由用户从已安装应用列表选择并过滤自身包名",
+)
+
+# ARCH-43 装新包/重启后映射规则与已选设备不得在 UI 上「消失」
+km_manager_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "keymap" / "KeyMappingManager.kt"))
+km_service_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "keymap" / "KeyMappingService.kt"))
+key_mapping_screen_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "ui" / "screens" / "KeyMappingScreen.kt"))
+check(
+    "ARCH-43",
+    "映射仓库进程级幂等初始化且已保存设备不被连接态过滤",
+    "@Volatile" in km_manager_code
+    and "private var initialized = false" in km_manager_code
+    and "if (initialized) return" in km_manager_code
+    and "KeyMappingManager.init(applicationContext)" in main_activity_code
+    and "KeyMappingManager.init(applicationContext)" in km_service_code
+    and "device.id == kmDeviceId" in key_mapping_screen_code,
+    "装新包/重启后服务与 Activity 须先初始化映射仓库；已保存的映射设备即使尚未扫描到也必须留在设备列表中",
+)
+
+# ARCH-44 745 唤出软键盘的 UI 入口已按用户决定隐藏，底层代码保留可恢复
+settings_screen_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "ui" / "screens" / "SettingsScreen.kt"))
+onboarding_screen_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "ui" / "screens" / "OnboardingScreen.kt"))
+soft_keyboard_ui = settings_screen_code + key_mapping_screen_code + onboarding_screen_code
+check(
+    "ARCH-44",
+    "软键盘入口已从 UI 隐藏且底层实现保留可恢复",
+    "configureVoiceKeyToSoftKeyboard" not in soft_keyboard_ui
+    and "一键配置：745 语音键" not in soft_keyboard_ui
+    and 'Text("唤出软键盘")' not in soft_keyboard_ui
+    and 'label = { Text("⌨️ 弹出软键盘"' not in soft_keyboard_ui
+    and "SoftKeyboardHelper.toggleFromAccessibility(this)" in key_mapping_service_code
+    and (KEYMAP / "SoftKeyboardHelper.kt").exists(),
+    "第三方无障碍服务在 Android 17/荣耀上无法可靠替前台窗口发起 IME SHOW，入口隐藏但代码保留，避免反复试错",
+)
+
+# ARCH-45 全量复查：UI 主线程重型调用、屏蔽自身、进程可见性、批量落盘丢失唤醒
+stylus_key_watch_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "stylus" / "StylusKeyWatch.kt"))
+logger_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "keymap" / "KeyMappingLogger.kt"))
+def has_main_thread_package_query(code: str) -> bool:
+    """仅允许 Dispatchers.IO 协程内的 PackageManager 批量查询，禁止组合线程直接调用。"""
+    lines = code.splitlines()
+    for i, line in enumerate(lines):
+        if "getInstalledPackages(" in line or "getApplicationInfo(" in line:
+            ctx = "\n".join(lines[max(0, i - 10):i])
+            if "withContext(Dispatchers.IO)" not in ctx:
+                return True
+    return False
+
+check(
+    "ARCH-45",
+    "无主线程批量包查询、屏蔽名单排除自身、跨线程进程字段可见且日志落盘无丢失唤醒",
+    not has_main_thread_package_query(stylus_sim_screen_code)
+    and "不能屏蔽本应用自身" in stylus_sim_screen_code
+    and "raw - appContext.packageName" in main_activity_code
+    and "@Volatile\n    private var process: Process? = null" in stylus_key_watch_code
+    and "flushScheduled.set(false)" in logger_code
+    and "pendingEntries.isNotEmpty()" in logger_code,
+    "组合线程同步 getInstalledPackages 会卡顿；手动输入可绕过选择器录入自身；"
+    "process 跨线程无 volatile 可能漏杀 getevent；flushScheduled 竞态会滞留最后一条日志",
 )
 
 # ARCH-00 守卫自测：防止规则本身退化成假阴性

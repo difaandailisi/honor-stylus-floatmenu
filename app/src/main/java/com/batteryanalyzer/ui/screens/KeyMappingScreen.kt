@@ -120,15 +120,15 @@ fun KeyMappingScreen(
     // v5.0: 使用含输入设备的完整设备列表
     val rawDevices by viewModel.allDevicesForKeyMapping.collectAsState()
 
-    // v5.2: 过滤：BLE 设备全部显示，输入设备只显示已连接的
-    val allMappingDevices = rawDevices.filter { device ->
-        device.isBleDevice || device.isConnected
-    }
-
     // KeyMapping 状态
     val kmDeviceId by KeyMappingManager.currentDeviceId.collectAsState()
     val enabled by KeyMappingManager.enabled.collectAsState()
     val mappingsList by KeyMappingManager.mappingsList.collectAsState()
+    // BLE 设备全部显示，输入设备只显示已连接的；但已保存的映射设备必须始终可见，
+    // 否则装新包/重启后设备尚未扫描到时下拉里会「消失」，而总开关仍是打开状态。
+    val allMappingDevices = rawDevices.filter { device ->
+        device.isBleDevice || device.isConnected || device.id == kmDeviceId
+    }
     val learnModeActive by KeyMappingManager.learnModeActive.collectAsState()
     val learnTarget by KeyMappingManager.learnTarget.collectAsState()
     val lastDetectedKey by KeyMappingManager.lastDetectedKey.collectAsState()
@@ -855,25 +855,14 @@ fun KeyMappingScreen(
                 Column(Modifier.padding(16.dp)) {
                     Text("使用提示", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = scheme.primary)
                     Spacer(Modifier.height(6.dp))
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch {
-                                val msg = KeyMappingManager.configureVoiceKeyToSoftKeyboard(selectedDevice?.id ?: 0L)
-                                snackbarHostState.showSnackbar(msg)
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("⚡ 一键配置：745 语音键 → 弹出软键盘") }
                     Text(
-                        "软键盘设置入口：选中目标设备 → 上方按钮一键配置（作用于当前选中设备），或在映射卡片「触发动作」选「⌨️ 弹出软键盘」并打开锁定开关。" +
-                            "★ 映射规则按设备隔离：为「HONOR Smart Touch」配的规则不会作用到「HONOR Smart Touch Keyboard」，换设备后需重新配置。" +
-                            "760（? / 荣耀搜索）被 MagicOS 在 InputDispatcher 消费，无障碍收不到，不能作为软键盘触发键。",
+                        "★ 映射规则按设备隔离：为「HONOR Smart Touch」配的规则不会作用到「HONOR Smart Touch Keyboard」，换设备后需重新配置。" +
+                            "760（? / 荣耀搜索）被 MagicOS 在 InputDispatcher 消费，无障碍收不到，不能作为触发键。",
                         fontSize = 11.sp, color = colors.textSecondary, lineHeight = 16.sp
                     )
                     Spacer(Modifier.height(6.dp))
                     Text("· 点击右上角 ＋ 可为一个设备添加多条映射规则", fontSize = 12.sp, color = TextSecondary)
-                    Text("· 每条规则独立配置：按下源键 → 替换为目标键，或触发「弹出软键盘」", fontSize = 12.sp, color = TextSecondary)
-                    Text("· 软键盘动作仅在实体键盘或蓝牙键盘连接时生效，未连接时放行原键", fontSize = 12.sp, color = TextSecondary)
+                    Text("· 每条规则独立配置：按下源键 → 替换为目标键值", fontSize = 12.sp, color = TextSecondary)
                     Text("· 点击「学习」按钮后按下对应按键即可自动识别键值（推荐）", fontSize = 12.sp, color = TextSecondary)
                     Text("· 也可手动输入：数字(334)、十六进制(0x14e)、英文名(BACK)", fontSize = 12.sp, color = TextSecondary)
                     Text("· 源键值手动输入 >284 时会自动检测是否为 Linux 键值并提供一键修正", fontSize = 12.sp, color = TextSecondary)
@@ -1270,7 +1259,7 @@ private fun MappingCard(
 
             Spacer(Modifier.height(10.dp))
 
-            // ———— 触发动作：注入目标键值 / 弹出软键盘 ————
+            // ———— 触发动作：仅开放「输出键值」；软键盘动作入口已隐藏，旧规则仍兼容显示 ————
             Text(
                 "触发动作",
                 fontSize = 12.sp,
@@ -1284,12 +1273,6 @@ private fun MappingCard(
                     onClick = { if (!isLocked) onActionChange(DeviceKeyMapping.ACTION_KEY) },
                     enabled = !isLocked,
                     label = { Text("输出键值", fontSize = 12.sp) }
-                )
-                FilterChip(
-                    selected = mapping.actionType == DeviceKeyMapping.ACTION_SHOW_SOFT_KEYBOARD,
-                    onClick = { if (!isLocked) onActionChange(DeviceKeyMapping.ACTION_SHOW_SOFT_KEYBOARD) },
-                    enabled = !isLocked,
-                    label = { Text("⌨️ 弹出软键盘", fontSize = 12.sp) }
                 )
             }
 

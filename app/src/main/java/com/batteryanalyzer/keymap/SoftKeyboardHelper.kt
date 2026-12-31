@@ -165,26 +165,52 @@ object SoftKeyboardHelper {
         return "关闭软键盘: pkg=$pkg, imeWindow=$visibleBefore, showMode=$modeBefore→$modeAfter(set=$setOk)"
     }
 
-    /** 对当前聚焦的可编辑节点做「失焦→重聚焦」，触发目标 App 的 IME 显示流程 */
+    /**
+     * 对所有应用窗口的可编辑节点做「失焦→重聚焦」，触发目标 App 的 IME 显示流程。
+     *
+     * 为什么不能只看 rootInActiveWindow：Moonlight V+ 这类串流应用的前台主窗口是
+     * 全屏 SurfaceView（不可编辑），真正的输入目标是它另开的 131x131 透明子窗口里的
+     * EditText。只查活跃窗口会返回「聚焦节点不可编辑(android.view.SurfaceView)」，
+     * 745 映射命中后却什么都没发出。
+     *
+     * 候选顺序：活跃窗口优先，随后遍历其余 APPLICATION 窗口（跳过不可编辑的 SurfaceView 主画面）。
+     */
     private fun refocusEditableNode(service: AccessibilityService): String {
-        val root = try { service.rootInActiveWindow } catch (_: Throwable) { null }
-            ?: return "焦点窗口无根节点(需 flagRetrieveWindowContent)"
-        val node = try {
-            root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        } catch (_: Throwable) {
-            null
-        } ?: findFocusedEditable(root)
-        ?: return "焦点窗口无输入节点(可能是 SurfaceView 等非文本框)"
-        val editable = try { node.isEditable } catch (_: Throwable) { false }
-        val cls = try { node.className?.toString() ?: "?" } catch (_: Throwable) { "?" }
-        if (!editable) {
-            try { node.recycle() } catch (_: Throwable) {}
-            return "聚焦节点不可编辑($cls)"
+        val visited = HashSet<AccessibilityNodeInfo>()
+        val roots = ArrayList<AccessibilityNodeInfo>()
+        fun addRoot(root: AccessibilityNodeInfo?) {
+            if (root != null && visited.add(root)) roots.add(root)
         }
-        val cleared = try { node.performAction(AccessibilityNodeInfo.ACTION_CLEAR_FOCUS) } catch (_: Throwable) { false }
-        val focused = try { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) } catch (_: Throwable) { false }
-        try { node.recycle() } catch (_: Throwable) {}
-        return "重聚焦($cls)=${cleared && focused}(clear=$cleared, focus=$focused)"
+        addRoot(try { service.rootInActiveWindow } catch (_: Throwable) { null })
+
+        val windows = try { service.windows } catch (_: Throwable) { null }.orEmpty()
+        for (w in windows) {
+            if (try { w.type } catch (_: Throwable) { -1 } != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            addRoot(try { w.root } catch (_: Throwable) { null })
+        }
+        if (roots.isEmpty()) return "焦点窗口无根节点(需 flagRetrieveWindowContent)"
+
+        val diagnostics = ArrayList<String>()
+        for (root in roots) {
+            val node = try { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } catch (_: Throwable) { null }
+                ?: findFocusedEditable(root)
+            if (node == null) {
+                diagnostics += "无输入节点"
+                continue
+            }
+            val editable = try { node.isEditable } catch (_: Throwable) { false }
+            val cls = try { node.className?.toString() ?: "?" } catch (_: Throwable) { "?" }
+            if (!editable) {
+                diagnostics += "不可编辑($cls)"
+                try { node.recycle() } catch (_: Throwable) {}
+                continue
+            }
+            val cleared = try { node.performAction(AccessibilityNodeInfo.ACTION_CLEAR_FOCUS) } catch (_: Throwable) { false }
+            val focused = try { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) } catch (_: Throwable) { false }
+            try { node.recycle() } catch (_: Throwable) {}
+            return "重聚焦($cls)=${cleared && focused}(clear=$cleared, focus=$focused, 窗口数=${roots.size})"
+        }
+        return "全部 ${roots.size} 个窗口均无可用输入节点(${diagnostics.distinct().joinToString("; ")})"
     }
 
     /** findFocus(FOCUS_INPUT) 为空时的兜底：在窗口树内找 isFocused 且可编辑的节点 */

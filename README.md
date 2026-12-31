@@ -1,6 +1,7 @@
 # 手写笔电量分析 (Handwriting Pen Battery Analyzer)
 
-一款专为 Android 14-16 设计的手写笔蓝牙电量监测与分析应用。
+一款面向 Android 14–17 的手写笔蓝牙电量监测、悬浮窗与输入键值分析应用（v3.0）。
+
 
 ## 功能特性
 
@@ -29,10 +30,16 @@
 - 充满提醒
 - 充电状态变化通知
 
+### 🪟 蓝牙电量悬浮窗
+- **长按关闭（900ms 零位移）、轻触移动（2dp 阈值）**，拖动跟手不误触
+- 动态读取 `WindowManager.currentWindowMetrics`，**横竖屏切换、应用内/桌面/V+ 前台均不产生假边界**；按相对比例重新落位，关闭系统 insets 自动重排
+- 设备名统一脱敏：隐藏 HONOR / HUAWEI / Magic 品牌词，保留 `Pencil 3` 等型号
+- 使用中 / 充电中 / 待机中状态与电量同步展示
+
 ### 🧩 桌面小组件
-- 支持添加到主屏幕的电量卡片
-- 实时显示电量和充电状态
-- 点击进入应用
+- 支持添加到主屏幕的电量卡片（单笔 / 多笔）
+- 过滤无电量读数的输入设备，优先显示有 BLE 电量读数的手写笔
+- 实时显示电量和充电状态，点击进入应用
 
 ### 🖊️ 华为手写笔悬浮菜单模拟
 在荣耀/华为设备上，**无需连接任何真实手写笔**，也能把系统原生的悬浮菜单（快捷球）单独顶出来使用。
@@ -41,12 +48,16 @@
 - **C 模式**：只驱动悬浮菜单弹出，不触碰笔身份，停止后不留假笔痕迹
 - **环境检测面板**：实时显示 `connection_state`、`pstate`、`attach`、`atype` 等键值，以及悬浮菜单是否开启
 - **一键停止 / 清除键值残留 / 彻底恢复原始状态**：清理前先等待模拟任务结束再写回中性值，并二次回读补清，防止系统笔服务重写导致假笔反复
+- **真笔键值开关悬浮菜单**：监听真机实测的 `755` / evdev `240`（支持**双击 / 单击**，长按伪功能已删除），可在前台指定应用中屏蔽，避免与手写笔记等应用冲突；屏蔽名单从已安装应用列表选择并强制排除本应用自身
 
 > 依赖 Shizuku 或 `WRITE_SECURE_SETTINGS` 权限。
 
 ### ⌨️ 键值映射
 - 独立于悬浮菜单的键值层能力：读写系统全局键值，进行模拟、改写与还原
-- 可用于按键映射调试与设备状态定制
+- **多设备全局生效**：运行时事实源是全设备已启用规则，不随当前打开的设备切换而失效；设置页「控制中心」提供多设备映射概览（逐台显示已启用/总规则数与生效状态）
+- 升级或重启后已保存的设备与规则不丢失，进程级幂等初始化，不依赖是否进入映射页
+- Shizuku 瞬时命令统一执行，不访问远程 `Process` 状态 API；按源键维度防抖，避免误吞与重复按键
+- `745` 语音键「唤出软键盘」入口已隐藏（受 Android 17 / 荣耀前台窗口与 IME 权限边界限制，第三方无障碍服务无法可靠替前台应用发起 IME SHOW）；底层实现与已保存旧规则保留兼容，详见 [实战 Bug 与修复档案](docs/field-bugs-and-fixes.md)
 - 支持一键清除与恢复原始值
 
 ## 技术架构
@@ -79,6 +90,7 @@ HandwritingPenBattery/
 │   ├── stylus/                      # 荣耀·华为手写笔识别、系统笔状态读写、悬浮菜单模拟
 │   ├── keymap/                      # 输入设备扫描与系统键值映射
 │   ├── service/                     # 电量监控前台服务、悬浮窗服务
+│   ├── util/                        # 纯 JVM 状态机与工具：悬浮窗几何、设备名脱敏、屏蔽应用、IME 快照解析
 │   ├── notification/                # 通知与设备图标
 │   ├── widget/                      # Glance 桌面小组件（单笔 / 多笔）
 │   ├── tile/                        # 快捷设置磁贴
@@ -91,7 +103,7 @@ HandwritingPenBattery/
 │   ├── honor-magnetic-keyboard-right-click.md      # 磁吸键盘右键机制
 │   ├── honor-magnetic-keyboard-adb-inventory.md    # ADB 全量硬件/手势/隐藏功能清单
 │   └── rules/                       # 键码命名空间 / 状态机 / 持久化 / UI 体积规则
-├── scripts/check-architecture.py    # 静态架构守卫（36 项 blocking 检查）
+├── scripts/check-architecture.py    # 静态架构守卫（47 项 blocking 检查）
 ├── AGENTS.md                        # 单一事实源与不可变设计不变量
 ├── 代码逆向/                         # 荣耀手写笔悬浮菜单的静态分析与实测记录
 │   ├── README.md                    # 目录导航
@@ -105,12 +117,25 @@ HandwritingPenBattery/
 真机（HONOR CGA-W00 / MagicOS）实测的输入栈研究、完整荣耀键值表、磁吸键盘右键与 ADB 全量功能清单，以及 v3.0 使用过程中发现的实战 Bug 档案，全部以 MIT License 开放：
 
 - [研究文档索引与复现方法](docs/README.md)
-- [实战 Bug 与修复档案](docs/field-bugs-and-fixes.md) — 18 类故障的「现象 → 根因 → 修复 → 防回退守卫」
+- [实战 Bug 与修复档案](docs/field-bugs-and-fixes.md) — 实战故障的「现象 → 根因 → 修复 → 防回退守卫」
 - [荣耀键值全表与软键盘链路](docs/honor-keycodes-complete.md)
 - [磁吸键盘右键机制](docs/honor-magnetic-keyboard-right-click.md)
 - [ADB 全量功能清单（触摸板 / 未启用 / 隐藏功能）](docs/honor-magnetic-keyboard-adb-inventory.md)
 
 这些文档由 `scripts/check-architecture.py` 的 `ARCH-34` 守卫检查，防止代码修复后文档仍停留在旧结论。
+
+## ✅ 验证与质量门禁
+
+每次改动前后均可离线快速自检（Shift Left，不依赖真机）：
+
+```bash
+python scripts/check-architecture.py
+gradlew.bat -p <项目根> :app:testDebugUnitTest --tests <纯 JVM 单测类>
+```
+
+- 静态架构守卫：**47/47 blocking passed**（`ARCH-00` ~ `ARCH-45`，覆盖悬浮窗动态边界、多设备全局映射、745 只读诊断、屏蔽应用选择器、自身过滤、并发可见性与日志落盘等）
+- 纯 JVM 单元测试：**16 个测试类 / 69 项，0 failures / 0 errors / 0 skipped**
+- 完整单测清单与快速命令见 `AGENTS.md` 不变量 13
 
 > **配套研究仓库**：[difaandailisi/honor-pencil-keyboard-research](https://github.com/difaandailisi/honor-pencil-keyboard-research) — 收录 Magic-Pencil 3 协议与 Sunshine / Moonlight V+ Windows Ink 全链路实现、磁吸键盘触摸板失效归因、USB 断连反馈及手写笔系统行为研究。
 
@@ -122,17 +147,19 @@ HandwritingPenBattery/
 - Android SDK 35（`compileSdk = 35`）
 - minSdk: 26 (Android 8.0) / targetSdk: 35
 
-> 虽然在 Android 8.0 及以上都能安装，但本项目主要针对 **Android 14–16** 的 BLE 与系统手写笔服务行为做过适配与验证。
+> 虽然在 Android 8.0 及以上都能安装，但本项目主要针对 **Android 14–17** 的 BLE、系统手写笔服务与输入栈行为做过适配与真机验证（HONOR CGA-W00 / MagicOS）。
 
 ## 使用说明
 
 1. 用 Android Studio 打开项目目录
 2. 等待 Gradle Sync 完成
-3. 在 Android 14-16 设备上运行
-4. 首次启动授予蓝牙和通知权限
-5. 点击「扫描设备」搜索附近的手写笔
-6. 连接到设备后自动开始电量监控
-7. 长按桌面添加电量小组件
+3. 在 Android 14–17 设备上运行
+4. 首次启动按引导页授予蓝牙、通知权限，并理解「无障碍 + Shizuku 双层保护」的用途
+5. 点击「扫描设备」搜索附近的手写笔（已系统配对的设备也会合并显示）
+6. 连接到设备后自动开始电量监控；开启电量悬浮窗后**轻触移动、长按关闭**
+7. 如需按键替换，在「键值映射」中配置多设备规则，控制中心可查看各设备生效状态
+8. 如需真笔悬浮菜单在特定应用不弹出，在「华为手写笔模拟」的屏蔽应用列表中选择该应用
+9. 长按桌面添加电量小组件
 
 ## 支持设备
 

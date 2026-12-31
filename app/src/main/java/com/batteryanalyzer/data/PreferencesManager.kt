@@ -8,7 +8,9 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.batteryanalyzer.util.StylusAppExclusion
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -30,8 +32,10 @@ class PreferencesManager(private val context: Context) {
         private val KEY_MAPPING_ENABLED = booleanPreferencesKey("key_mapping_enabled")
         private val KEY_MAPPING_DEVICE_ID = longPreferencesKey("key_mapping_device_id")
 
-        // 真笔「键值开关悬浮菜单」触发手势（0=双击 / 1=单击 / 2=长按）
+        // 真笔「键值开关悬浮菜单」触发手势（0=双击 / 1=单击）
         private val KEY_STYLUS_MENU_GESTURE = intPreferencesKey("stylus_menu_gesture")
+        // 真笔键值开关悬浮菜单：前台命中这些包名时屏蔽触发
+        private val KEY_STYLUS_MENU_BLOCKED_APPS = stringSetPreferencesKey("stylus_menu_blocked_apps")
         // 首次打开引导页完成标记
         private val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
 
@@ -174,6 +178,35 @@ class PreferencesManager(private val context: Context) {
     suspend fun setStylusMenuGesture(gestureId: Int) {
         context.dataStore.edit { preferences ->
             preferences[KEY_STYLUS_MENU_GESTURE] = gestureId.coerceIn(0, 2)
+        }
+    }
+
+    /** 真笔开关悬浮菜单屏蔽应用名单（规范化后的包名集合） */
+    val stylusMenuBlockedApps: Flow<Set<String>> = context.dataStore.data.map { preferences ->
+        StylusAppExclusion.sanitize(preferences[KEY_STYLUS_MENU_BLOCKED_APPS].orEmpty())
+    }
+
+    suspend fun setStylusMenuBlockedApps(packages: Set<String>) {
+        val clean = StylusAppExclusion.sanitize(packages)
+        context.dataStore.edit { preferences ->
+            preferences[KEY_STYLUS_MENU_BLOCKED_APPS] = clean
+        }
+    }
+
+    /** 原子添加，避免连续点击「添加当前应用 / 手动添加」互相覆盖 */
+    suspend fun addStylusMenuBlockedApp(packageName: String) {
+        val pkg = StylusAppExclusion.sanitize(listOf(packageName)).firstOrNull() ?: return
+        context.dataStore.edit { preferences ->
+            val current = StylusAppExclusion.sanitize(preferences[KEY_STYLUS_MENU_BLOCKED_APPS].orEmpty())
+            preferences[KEY_STYLUS_MENU_BLOCKED_APPS] = current + pkg
+        }
+    }
+
+    suspend fun removeStylusMenuBlockedApp(packageName: String) {
+        val pkg = StylusAppExclusion.normalize(packageName)
+        context.dataStore.edit { preferences ->
+            val current = StylusAppExclusion.sanitize(preferences[KEY_STYLUS_MENU_BLOCKED_APPS].orEmpty())
+            preferences[KEY_STYLUS_MENU_BLOCKED_APPS] = current - pkg
         }
     }
 
