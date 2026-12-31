@@ -103,7 +103,8 @@ HandwritingPenBattery/
 │   ├── honor-magnetic-keyboard-right-click.md      # 磁吸键盘右键机制
 │   ├── honor-magnetic-keyboard-adb-inventory.md    # ADB 全量硬件/手势/隐藏功能清单
 │   └── rules/                       # 键码命名空间 / 状态机 / 持久化 / UI 体积规则
-├── scripts/check-architecture.py    # 静态架构守卫（47 项 blocking 检查）
+├── scripts/check-architecture.py    # 静态架构守卫（48 项 blocking 检查）
+├── scripts/next-version.py          # 按版本规则递增 versionCode 并派生 versionName
 ├── AGENTS.md                        # 单一事实源与不可变设计不变量
 ├── 代码逆向/                         # 荣耀手写笔悬浮菜单的静态分析与实测记录
 │   ├── README.md                    # 目录导航
@@ -133,9 +134,27 @@ python scripts/check-architecture.py
 gradlew.bat -p <项目根> :app:testDebugUnitTest --tests <纯 JVM 单测类>
 ```
 
-- 静态架构守卫：**47/47 blocking passed**（`ARCH-00` ~ `ARCH-45`，覆盖悬浮窗动态边界、多设备全局映射、745 只读诊断、屏蔽应用选择器、自身过滤、并发可见性与日志落盘等）
-- 纯 JVM 单元测试：**16 个测试类 / 69 项，0 failures / 0 errors / 0 skipped**
+- 静态架构守卫：**48/48 blocking passed**（`ARCH-00` ~ `ARCH-46`，覆盖悬浮窗动态边界、多设备全局映射、745 只读诊断、屏蔽应用选择器、自身过滤、并发可见性、日志落盘与版本命名规则等）
+- 纯 JVM 单元测试：**17 个测试类 / 77 项，0 failures / 0 errors / 0 skipped**
 - 完整单测清单与快速命令见 `AGENTS.md` 不变量 13
+
+## 🏷️ 版本与命名规则
+
+- `applicationId` 永久固定 `com.batteryanalyzer`：改包名会被系统视为新应用，导致无法覆盖升级、配置与无障碍/Shizuku 授权全部丢失。
+- `versionCode` 为单调递增整数，是 Android 升级判定的唯一依据；`versionName` 由 `versionCode` 单一派生，格式 `3.<minor><A-Z>`：**A–Z 逐版推进，每 5 次发布 `minor +1`**。
+
+| versionCode | versionName | APK 文件名 |
+|---|---|---|
+| 10（当前基线） | `3.0` | `BatteryAnalyzer-v3.0-debug.apk` |
+| 11 | `3.0A` | `BatteryAnalyzer-v3.0A-debug.apk` |
+| 15 | `3.0E` | `BatteryAnalyzer-v3.0E-debug.apk` |
+| 16 | `3.1F` | `BatteryAnalyzer-v3.1F-debug.apk` |
+| 36 | `3.5Z` | `BatteryAnalyzer-v3.5Z-debug.apk` |
+| 37 | `3.5A` | `BatteryAnalyzer-v3.5A-debug.apk` |
+
+> 字母每 26 次回绕 A，而 `minor` 每 5 次发布进位，因此 `3.5Z` 之后是 `3.5A`；排序与升级判定始终以 `versionCode` 为准，不按 `versionName` 字符串比较。
+
+以后发版只需运行 `python scripts/next-version.py`（`--dry-run` 可先预览），它会自动递增 `APP_VERSION_CODE` 并给出 `versionName` 与规范 APK 文件名；设置页版本显示取自 `BuildConfig.VERSION_NAME`，**禁止手写版本号或给 APK 附加 `-imefix` / `-audit` 等功能后缀**。对应 `ARCH-46` 与 `VersionNamingTest`。
 
 > **配套研究仓库**：[difaandailisi/honor-pencil-keyboard-research](https://github.com/difaandailisi/honor-pencil-keyboard-research) — 收录 Magic-Pencil 3 协议与 Sunshine / Moonlight V+ Windows Ink 全链路实现、磁吸键盘触摸板失效归因、USB 断连反馈及手写笔系统行为研究。
 

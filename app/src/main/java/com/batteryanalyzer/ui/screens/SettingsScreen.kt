@@ -26,6 +26,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.batteryanalyzer.BuildConfig
 import com.batteryanalyzer.LocalAppColors
 import com.batteryanalyzer.data.PreferencesManager
 import com.batteryanalyzer.keymap.KeyMappingManager
@@ -326,7 +327,7 @@ fun SettingsScreen(
                         Column {
                             Text("蓝牙电量分析", fontWeight = FontWeight.Bold,
                                 fontSize = 20.sp, color = PrimaryBlue)
-                            Text("v3.0", fontSize = 14.sp, color = colors.textSecondary)
+                            Text("v${BuildConfig.VERSION_NAME}", fontSize = 14.sp, color = colors.textSecondary)
                         }
                     }
                     Spacer(modifier = Modifier.height(4.dp))

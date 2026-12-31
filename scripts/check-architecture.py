@@ -68,6 +68,9 @@ def self_test() -> bool:
         ("ARCH-43", "val allMappingDevices = rawDevices.filter { it.isConnected }", lambda s: "device.id == kmDeviceId" not in s),
         ("ARCH-44", 'Text("⚡ 一键配置：745 语音键 → 弹出软键盘")', lambda s: "一键配置：745 语音键" in s),
         ("ARCH-45", "val installedApps = remember { pm.getInstalledPackages(0) }", lambda s: has_main_thread_package_query(s)),
+        ("ARCH-31", 'Text("v3.0", fontSize = 14.sp)', lambda s: 'BuildConfig.VERSION_NAME' not in s and bool(re.search(r'Text\("v\d+\.\d+', s))),
+        ("ARCH-46", 'applicationId = "com.batteryanalyzer.v3"', lambda s: re.findall(r'applicationId\s*=\s*"([^"]+)"', s) != ["com.batteryanalyzer"]),
+        ("ARCH-46", "val minor = step / 5", lambda s: "val minor = (step - 1) / STEP_PER_MINOR" not in s),
     ]
     return all(fn(sample) for _, sample, fn in cases)
 
@@ -575,16 +578,14 @@ check(
     "已连接系统蓝牙的 BLE 外设会停止广播，仅靠 startScan 无法发现，必须合并 getBondedDevices()",
 )
 
-# ARCH-31 版本号单一事实：构建配置与设置页展示必须一致
+# ARCH-31 版本号单一事实：设置页必须从 BuildConfig 读取，禁止硬编码版本号
 gradle_code = read(ROOT / "app" / "build.gradle.kts")
 settings_code = "\n".join(line for _, line in code_lines(UI / "screens" / "SettingsScreen.kt"))
-version_match = re.search(r'versionName\s*=\s*"([^"]+)"', gradle_code)
-version_name = version_match.group(1) if version_match else ""
 check(
     "ARCH-31",
-    "versionName 与设置页关于版本一致",
-    bool(version_name) and f'v{version_name}"' in settings_code,
-    "改 versionName 时须同步更新设置页关于版本文本",
+    "设置页版本展示取自 BuildConfig.VERSION_NAME 而非硬编码",
+    'BuildConfig.VERSION_NAME' in settings_code and not re.search(r'Text\("v\d+\.\d+', settings_code),
+    "设置页关于版本须显示 v${BuildConfig.VERSION_NAME}，禁止手写版本字符串",
 )
 
 # ARCH-32 软键盘 toggle 必须基于真实窗口状态回读，禁止在显示分支调用 toggleSoftInput
@@ -740,6 +741,43 @@ check(
     and "pendingEntries.isNotEmpty()" in logger_code,
     "组合线程同步 getInstalledPackages 会卡顿；手动输入可绕过选择器录入自身；"
     "process 跨线程无 volatile 可能漏杀 getevent；flushScheduled 竞态会滞留最后一条日志",
+)
+
+# ARCH-46 版本命名规则：applicationId 固定、versionName 由 versionCode 派生、APK 无功能后缀
+version_naming_code = read(JAVA / "com" / "batteryanalyzer" / "util" / "VersionNaming.kt")
+gradle_code = read(ROOT / "app" / "build.gradle.kts")
+VERSION_FORMULA_LINES = [
+    "val step = code - BASE_CODE",
+    "val minor = (step - 1) / STEP_PER_MINOR",
+    "val letter = ('A'.code + (step - 1) % LETTER_COUNT).toChar()",
+]
+
+
+def version_rule_consistent(code: str) -> bool:
+    return (
+        "BASE_CODE = 10" in code
+        and 'BASE_VERSION = "3.0"' in code
+        and "STEP_PER_MINOR = 5" in code
+        and "LETTER_COUNT = 26" in code
+        and all(line in code for line in VERSION_FORMULA_LINES)
+    )
+
+
+code_match = re.search(r'val APP_VERSION_CODE\s*=\s*(\d+)', gradle_code)
+app_version_code = int(code_match.group(1)) if code_match else -1
+check(
+    "ARCH-46",
+    "版本命名规则：applicationId 固定、versionName 由 versionCode 派生、APK 无功能后缀",
+    re.findall(r'applicationId\s*=\s*"([^"]+)"', gradle_code) == ["com.batteryanalyzer"]
+    and 'const val APPLICATION_ID = "com.batteryanalyzer"' in version_naming_code
+    and app_version_code >= 10
+    and "versionCode = APP_VERSION_CODE" in gradle_code
+    and "versionName = appVersionNameFor(APP_VERSION_CODE)" in gradle_code
+    and version_rule_consistent(version_naming_code)
+    and version_rule_consistent(gradle_code)
+    and 'outputFileName = "BatteryAnalyzer-v${defaultConfig.versionName}-${name}.apk"' in gradle_code
+    and (TEST / "java" / "com" / "batteryanalyzer" / "util" / "VersionNamingTest.kt").exists(),
+    "改 applicationId 会导致覆盖升级失败与配置/授权丢失；版本号与 APK 文件名必须由 versionCode 单一派生，禁止手写后缀",
 )
 
 # ARCH-00 守卫自测：防止规则本身退化成假阴性
