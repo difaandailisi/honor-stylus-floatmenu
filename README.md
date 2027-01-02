@@ -1,6 +1,8 @@
 # 手写笔电量分析 (Handwriting Pen Battery Analyzer)
 
-一款面向 Android 14–17 的手写笔蓝牙电量监测、悬浮窗与输入键值分析应用（v3.0）。
+一款面向 Android 14–17 的手写笔蓝牙电量监测、悬浮窗与输入键值分析应用（v3.1H）。
+
+> **核心能力**：不仅监测手写笔电量，还把荣耀磁吸键盘的 `745` 语音键变成**软键盘开关**——在带输入框的应用里按一次弹出软键盘、再按一次收起，无需串流软件或网关。
 
 
 ## 功能特性
@@ -52,12 +54,38 @@
 
 > 依赖 Shizuku 或 `WRITE_SECURE_SETTINGS` 权限。
 
+### ⌨️ 745 语音键弹出软键盘（重点能力）
+
+把荣耀磁吸键盘的 `745` 语音键（`KEYCODE_VOICE_INPUT` / evdev `230`）变成可用的**软键盘开关**：**按一次弹出，再按一次收起**，按一次开、按一次关的状态由系统真实输入法状态决定，不依赖串流软件、网关或特定输入法。
+
+**怎么开启**
+1. 首次引导页授予无障碍服务权限，并在「控制中心」打开键值映射总开关（总开关是唯一运行时门控，关闭时任何规则都不会触发）
+2. 进入「键值映射」，点「⚡ 一键配置：745 语音键 → 弹出软键盘」，动作选择「弹出软键盘」
+3. 老版本升级到 3.0B 及以上会自动迁移这条规则；若总开关处于关闭状态，只记录迁移标记，**不会擅自替用户启用**
+4. 之后在任意带输入框的界面按 `745` 即可切换软键盘
+
+**支持场景**
+- 普通带输入框的应用（备忘录、浏览器、设置、文件管理等）
+- 多窗口 / 分屏：以 `isFocused` 绝对优先，只作用于当前聚焦窗口，绝不点到旧窗口
+- 纸飞工作台 OpenWorkbench 等独立 `VirtualDisplay` 小窗：候选窗口与输入法可见性均限定在同一 display
+- YOYO 智能体浮窗大屏与全屏：系统 `mInputShown` 与 IMM 可见高度交叉校验，避开被输入法/浮层遮挡的输入框
+
+**为什么能稳定工作**
+- 不硬调系统 `toggleSoftInput`、也不自建输入框替前台 App 持有 `InputConnection`（第三方无障碍服务做不到这一点），而是对聚焦窗口里**可见、可用、未被遮挡、可点击**的输入节点派发真实触摸/点击，让**前台 App 自己发起 `SHOW_SOFT_INPUT`**——与 `745` 原本触发语音输入的分发链路同源
+- 状态判定依次交叉校验系统 `mInputShown`、IMM 可见高度、无障碍窗口树；**所有探测都失败时直接 NO_OP，绝不把「未知」猜成「隐藏」而继续点击打断已显示的输入法**
+- 不把输入法常驻辅助窗当作软键盘显示依据，避免反复触发 SHOW 把系统刚显示的键盘取消掉
+
+**能力边界**
+- 桌面、全屏 `SurfaceView` 串流界面等没有可编辑节点时直接跳过，不误改系统开关
+- 未授予无障碍服务、或控制中心总开关关闭时不会触发
+
+详见 [荣耀键值全表与软键盘链路](docs/honor-keycodes-complete.md) 与 [实战 Bug 与修复档案](docs/field-bugs-and-fixes.md)。
+
 ### ⌨️ 键值映射
 - 独立于悬浮菜单的键值层能力：读写系统全局键值，进行模拟、改写与还原
 - **多设备全局生效**：运行时事实源是全设备已启用规则，不随当前打开的设备切换而失效；设置页「控制中心」提供多设备映射概览（逐台显示已启用/总规则数与生效状态）
 - 升级或重启后已保存的设备与规则不丢失，进程级幂等初始化，不依赖是否进入映射页
 - Shizuku 瞬时命令统一执行，不访问远程 `Process` 状态 API；按源键维度防抖，避免误吞与重复按键
-- `745` 语音键「唤出软键盘」：对聚焦窗口的可编辑节点先 `ACTION_CLICK`，被拒则 `dispatchGesture` 点其中心，让前台 App 自己发起 `SHOW_SOFT_INPUT`（按一次开、再按一次关）；多窗口按 `isFocused` 绝对优先且不回退旧窗口。适用带输入框的普通应用，桌面与全屏 SurfaceView 串流界面无输入节点时直接跳过、不误改系统开关，详见 [实战 Bug 与修复档案](docs/field-bugs-and-fixes.md)
 - 支持一键清除与恢复原始值
 
 ## 技术架构
@@ -98,12 +126,12 @@ HandwritingPenBattery/
 ├── app/schemas/                     # Room 数据库 schema 导出
 ├── docs/                            # 开源研究文档与防回退规则（见下）
 │   ├── README.md                    # 文档索引、证据来源与复现方法
-│   ├── field-bugs-and-fixes.md      # 实战 Bug 与修复档案（v3.0）
+│   ├── field-bugs-and-fixes.md      # 实战 Bug 与修复档案（v3.0–3.1H）
 │   ├── honor-keycodes-complete.md   # 荣耀全量键值表与输入链路
 │   ├── honor-magnetic-keyboard-right-click.md      # 磁吸键盘右键机制
 │   ├── honor-magnetic-keyboard-adb-inventory.md    # ADB 全量硬件/手势/隐藏功能清单
 │   └── rules/                       # 键码命名空间 / 状态机 / 持久化 / UI 体积规则
-├── scripts/check-architecture.py    # 静态架构守卫（48 项 blocking 检查）
+├── scripts/check-architecture.py    # 静态架构守卫（56 项 blocking 检查）
 ├── scripts/next-version.py          # 按版本规则递增 versionCode 并派生 versionName
 ├── AGENTS.md                        # 单一事实源与不可变设计不变量
 ├── 代码逆向/                         # 荣耀手写笔悬浮菜单的静态分析与实测记录
@@ -115,7 +143,7 @@ HandwritingPenBattery/
 
 ## 📚 开源研究文档
 
-真机（HONOR CGA-W00 / MagicOS）实测的输入栈研究、完整荣耀键值表、磁吸键盘右键与 ADB 全量功能清单，以及 v3.0 使用过程中发现的实战 Bug 档案，全部以 MIT License 开放：
+真机（HONOR CGA-W00 / MagicOS）实测的输入栈研究、完整荣耀键值表、磁吸键盘右键与 ADB 全量功能清单，以及 v3.0–3.1H 真机使用过程中发现的实战 Bug 档案，全部以 MIT License 开放：
 
 - [研究文档索引与复现方法](docs/README.md)
 - [实战 Bug 与修复档案](docs/field-bugs-and-fixes.md) — 实战故障的「现象 → 根因 → 修复 → 防回退守卫」
@@ -153,7 +181,7 @@ gradlew.bat -p <项目根> :app:testDebugUnitTest --tests <纯 JVM 单测类>
 | 15 | `3.0E` | `BatteryAnalyzer-v3.0E-debug.apk` |
 | 16 | `3.1F` | `BatteryAnalyzer-v3.1F-debug.apk` |
 | 17 | `3.1G` | `BatteryAnalyzer-v3.1G-debug.apk` |
-| 18 | `3.1H` | `BatteryAnalyzer-v3.1H-debug.apk` |
+| 18（当前） | `3.1H` | `BatteryAnalyzer-v3.1H-debug.apk` |
 | 36 | `3.5Z` | `BatteryAnalyzer-v3.5Z-debug.apk` |
 | 37 | `3.5A` | `BatteryAnalyzer-v3.5A-debug.apk` |
 
@@ -181,9 +209,10 @@ gradlew.bat -p <项目根> :app:testDebugUnitTest --tests <纯 JVM 单测类>
 4. 首次启动按引导页授予蓝牙、通知权限，并理解「无障碍 + Shizuku 双层保护」的用途
 5. 点击「扫描设备」搜索附近的手写笔（已系统配对的设备也会合并显示）
 6. 连接到设备后自动开始电量监控；开启电量悬浮窗后**轻触移动、长按关闭**
-7. 如需按键替换，在「键值映射」中配置多设备规则，控制中心可查看各设备生效状态
-8. 如需真笔悬浮菜单在特定应用不弹出，在「华为手写笔模拟」的屏蔽应用列表中选择该应用
-9. 长按桌面添加电量小组件
+7. 如需用 `745` 语音键弹出/收起软键盘，确保无障碍服务与「控制中心」总开关已开启，在「键值映射」中一键配置「745 语音键 → 弹出软键盘」，然后在带输入框的应用中按 `745`
+8. 如需按键替换，在「键值映射」中配置多设备规则，控制中心可查看各设备生效状态
+9. 如需真笔悬浮菜单在特定应用不弹出，在「华为手写笔模拟」的屏蔽应用列表中选择该应用
+10. 长按桌面添加电量小组件
 
 ## 支持设备
 
