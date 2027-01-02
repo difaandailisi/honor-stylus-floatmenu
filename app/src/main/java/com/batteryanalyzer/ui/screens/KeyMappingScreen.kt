@@ -855,6 +855,21 @@ fun KeyMappingScreen(
                 Column(Modifier.padding(16.dp)) {
                     Text("使用提示", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = scheme.primary)
                     Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                val msg = KeyMappingManager.configureVoiceKeyToSoftKeyboard(selectedDevice?.id ?: 0L)
+                                snackbarHostState.showSnackbar(msg)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("⚡ 一键配置：745 语音键 → 弹出软键盘") }
+                    Text(
+                        "软键盘动作适用于带输入框的普通应用（让前台 App 自己发起 IME 显示）；全屏 SurfaceView 串流界面与桌面无输入框，不支持。" +
+                            "仅在实体/蓝牙键盘连接时生效，未连接时放行原键。",
+                        fontSize = 11.sp, color = colors.textSecondary, lineHeight = 16.sp
+                    )
+                    Spacer(Modifier.height(6.dp))
                     Text(
                         "★ 映射规则按设备隔离：为「HONOR Smart Touch」配的规则不会作用到「HONOR Smart Touch Keyboard」，换设备后需重新配置。" +
                             "760（? / 荣耀搜索）被 MagicOS 在 InputDispatcher 消费，无障碍收不到，不能作为触发键。",
@@ -1259,7 +1274,7 @@ private fun MappingCard(
 
             Spacer(Modifier.height(10.dp))
 
-            // ———— 触发动作：仅开放「输出键值」；软键盘动作入口已隐藏，旧规则仍兼容显示 ————
+            // ———— 触发动作：输出键值 / 弹出软键盘 ————
             Text(
                 "触发动作",
                 fontSize = 12.sp,
@@ -1273,6 +1288,12 @@ private fun MappingCard(
                     onClick = { if (!isLocked) onActionChange(DeviceKeyMapping.ACTION_KEY) },
                     enabled = !isLocked,
                     label = { Text("输出键值", fontSize = 12.sp) }
+                )
+                FilterChip(
+                    selected = mapping.actionType == DeviceKeyMapping.ACTION_SHOW_SOFT_KEYBOARD,
+                    onClick = { if (!isLocked) onActionChange(DeviceKeyMapping.ACTION_SHOW_SOFT_KEYBOARD) },
+                    enabled = !isLocked,
+                    label = { Text("⌨️ 弹出软键盘", fontSize = 12.sp) }
                 )
             }
 

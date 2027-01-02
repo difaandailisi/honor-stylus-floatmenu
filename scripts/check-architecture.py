@@ -66,7 +66,13 @@ def self_test() -> bool:
         ("ARCH-41", "--tests com.batteryanalyzer.keymap.KeyCodeResolverTest", lambda s: "--tests com.batteryanalyzer.util.StylusAppExclusionTest" not in s),
         ("ARCH-42", "ForegroundPackageResolver.resolve()\n添加当前前台应用", lambda s: "添加当前前台应用" in s and "BlockedAppPicker.isSelectable" not in s),
         ("ARCH-43", "val allMappingDevices = rawDevices.filter { it.isConnected }", lambda s: "device.id == kmDeviceId" not in s),
-        ("ARCH-44", 'Text("⚡ 一键配置：745 语音键 → 弹出软键盘")', lambda s: "一键配置：745 语音键" in s),
+        ("ARCH-44", '// 745 唤出软键盘入口已按用户决定隐藏', lambda s: "一键配置：745 语音键" not in s),
+        ("ARCH-47", "entries.sortedWith(compareByDescending<CandidateRoot> { it.focused })", lambda s: "InputWindowPolicy.rank(" not in s),
+        ("ARCH-48", "migrate745SoftKeyboardRule(context)\nfindEditableTarget(root)", lambda s: "SoftKeyboardRuleMigration.shouldMigrate(" not in s and "EditableNodePolicy.pick(" not in s),
+        ("ARCH-49", "fun getEnabledMappings(): List<DeviceKeyMapping> = _allEnabledMappings.value", lambda s: "KeyMappingGate.allowed(" not in s),
+        ("ARCH-50", "val code = match.groupValues[1].toInt()", lambda s: "KeyCodeInputParser.parseNumeric(" not in s),
+        ("ARCH-51", "windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }", lambda s: "imeVisibleOnDisplay(" not in s),
+        ("ARCH-52", "val effectiveVisible = visible", lambda s: "ImeDiagnostic.dumpInputShownSync()" not in s and "toggle.decide(effectiveVisible, now)" not in s),
         ("ARCH-45", "val installedApps = remember { pm.getInstalledPackages(0) }", lambda s: has_main_thread_package_query(s)),
         ("ARCH-31", 'Text("v3.0", fontSize = 14.sp)', lambda s: 'BuildConfig.VERSION_NAME' not in s and bool(re.search(r'Text\("v\d+\.\d+', s))),
         ("ARCH-46", 'applicationId = "com.batteryanalyzer.v3"', lambda s: re.findall(r'applicationId\s*=\s*"([^"]+)"', s) != ["com.batteryanalyzer"]),
@@ -519,7 +525,7 @@ check(
     "745 软键盘 SHOW 扫描全部应用窗口而非仅活跃窗口",
     "service.windows" in soft_keyboard_helper_code
     and "TYPE_APPLICATION" in soft_keyboard_helper_code
-    and "findFocusedEditable(root)" in soft_keyboard_helper_code
+    and "EditableNodePolicy.pick(" in soft_keyboard_helper_code
     and "ACTION_CLEAR_FOCUS" in soft_keyboard_helper_code
     and "ACTION_FOCUS" in soft_keyboard_helper_code,
     "Moonlight V+ 前台主窗口是全屏 SurfaceView，真正的 EditText 在 131x131 透明输入子窗口；只看 rootInActiveWindow 会导致 745 映射命中却完全弹不出软键盘",
@@ -701,20 +707,22 @@ check(
     "装新包/重启后服务与 Activity 须先初始化映射仓库；已保存的映射设备即使尚未扫描到也必须留在设备列表中",
 )
 
-# ARCH-44 745 唤出软键盘的 UI 入口已按用户决定隐藏，底层代码保留可恢复
+# ARCH-44 745 软键盘已验证转正：入口恢复，且必须让前台 App 自己发起 SHOW
 settings_screen_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "ui" / "screens" / "SettingsScreen.kt"))
 onboarding_screen_code = "\n".join(line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "ui" / "screens" / "OnboardingScreen.kt"))
-soft_keyboard_ui = settings_screen_code + key_mapping_screen_code + onboarding_screen_code
+soft_keyboard_helper_code = "\n".join(line for _, line in code_lines(KEYMAP / "SoftKeyboardHelper.kt"))
 check(
     "ARCH-44",
-    "软键盘入口已从 UI 隐藏且底层实现保留可恢复",
-    "configureVoiceKeyToSoftKeyboard" not in soft_keyboard_ui
-    and "一键配置：745 语音键" not in soft_keyboard_ui
-    and 'Text("唤出软键盘")' not in soft_keyboard_ui
-    and 'label = { Text("⌨️ 弹出软键盘"' not in soft_keyboard_ui
+    "745 软键盘转正：入口恢复且由前台输入框自己发起 IME SHOW",
+    "configureVoiceKeyToSoftKeyboard(" in key_mapping_screen_code
+    and "一键配置：745 语音键" in key_mapping_screen_code
+    and 'label = { Text("⌨️ 弹出软键盘"' in key_mapping_screen_code
     and "SoftKeyboardHelper.toggleFromAccessibility(this)" in key_mapping_service_code
-    and (KEYMAP / "SoftKeyboardHelper.kt").exists(),
-    "第三方无障碍服务在 Android 17/荣耀上无法可靠替前台窗口发起 IME SHOW，入口隐藏但代码保留，避免反复试错",
+    and "AccessibilityNodeInfo.ACTION_CLICK" in soft_keyboard_helper_code
+    and "tapByGesture(service, node)" in soft_keyboard_helper_code
+    and "跳过系统开关修改" in soft_keyboard_helper_code
+    and 'android:canPerformGestures="true"' in read(ROOT / "app" / "src" / "main" / "res" / "xml" / "accessibility_service_config.xml"),
+    "实测证明 ACTION_CLICK + dispatchGesture 可让前台 App 发起 SHOW_SOFT_INPUT；禁止自建 overlay 输入窗或硬调 toggleSoftInput",
 )
 
 # ARCH-45 全量复查：UI 主线程重型调用、屏蔽自身、进程可见性、批量落盘丢失唤醒
@@ -778,6 +786,174 @@ check(
     and 'outputFileName = "BatteryAnalyzer-v${defaultConfig.versionName}-${name}.apk"' in gradle_code
     and (TEST / "java" / "com" / "batteryanalyzer" / "util" / "VersionNamingTest.kt").exists(),
     "改 applicationId 会导致覆盖升级失败与配置/授权丢失；版本号与 APK 文件名必须由 versionCode 单一派生，禁止手写后缀",
+)
+
+# ARCH-47 多窗口输入目标必须由纯 JVM 策略排序，禁止在运行时按窗口列表顺序盲遍历
+input_window_policy_code = "\n".join(
+    line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "util" / "InputWindowPolicy.kt")
+)
+check(
+    "ARCH-47",
+    "多窗口聚焦绝对优先且禁止跨包名回退（纯 JVM 可测）",
+    "InputWindowPolicy.rank(" in soft_keyboard_helper_code
+    and "fun focusedScope(" in input_window_policy_code
+    and "fun rank(" in input_window_policy_code
+    and "it.focused" in input_window_policy_code
+    and "TEMP EXPERIMENT" not in soft_keyboard_helper_code
+    and "TEMP EXPERIMENT" not in key_mapping_service_code
+    and (TEST / "java" / "com" / "batteryanalyzer" / "util" / "InputWindowPolicyTest.kt").exists(),
+    "多窗口按列表顺序遍历会点到旧窗口输入框；聚焦排序与跨包名限制必须固化为纯 JVM 策略并由单测覆盖",
+)
+
+# ARCH-48 745 转正后的规则迁移与同窗输入兜底（禁止升级静默放行或跨窗口回退）
+migration_code = "\n".join(
+    line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "util" / "SoftKeyboardRuleMigration.kt")
+)
+check(
+    "ARCH-48",
+    "745 升级迁移与多窗口同窗输入兜底（禁止静默放行或跨窗回退）",
+    "migrate745SoftKeyboardRule(appCtx)" in km_manager_code
+    and "SoftKeyboardRuleMigration.shouldMigrate(" in km_manager_code
+    and "SoftKeyboardRuleMigration.pickHostDevice(" in km_manager_code
+    and "fun shouldMigrate(" in migration_code
+    and "fun pickHostDevice(" in migration_code
+    and "EditableNodePolicy.pick(" in soft_keyboard_helper_code
+    and "EditableNodePolicy.sourceOf(" in soft_keyboard_helper_code
+    and "来源=$source" in soft_keyboard_helper_code
+    and (TEST / "java" / "com" / "batteryanalyzer" / "util" / "SoftKeyboardRuleMigrationTest.kt").exists(),
+    "实验包转正后无 745 规则会导致按键静默放行；多窗口仅点窗口时需在同窗内回退首个可编辑节点，绝不跨窗",
+)
+
+# ARCH-49 控制中心总开关唯一运行时门控（禁止关闭总开关后 745 仍命中）
+gate_code = "\n".join(
+    line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "util" / "KeyMappingGate.kt")
+)
+view_model_code = "\n".join(
+    line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "viewmodel" / "MainViewModel.kt")
+)
+check(
+    "ARCH-49",
+    "控制中心总开关唯一运行时门控（禁止关闭后 745 仍命中）",
+    "KeyMappingGate.allowed(" in km_manager_code
+    and "fun setMasterEnabled(" in km_manager_code
+    and "PreferencesManager(appCtx)" in km_manager_code
+    and "keyMappingEnabled.first()" in km_manager_code
+    and "!masterEnabled ||" in km_manager_code
+    and "fun <T> allowed(" in gate_code
+    and "KeyMappingManager.setMasterEnabled(enabled)" in view_model_code
+    and "KeyMappingManager.applyEnabled(enabled)" not in view_model_code
+    and (TEST / "java" / "com" / "batteryanalyzer" / "util" / "KeyMappingGateTest.kt").exists(),
+    "总开关是 DataStore 独立状态；仅靠 applyEnabled 改单设备 DB 规则，在设备未确定或迁移新增规则时会失效，必须由 KeyMappingGate 在 getEnabledMappings 出口统一门控",
+)
+
+# ARCH-50 全量代码复查七项防回退（输入溢出/并发缓存/广播与节点回收/协程幂等）
+input_parser_code = "\n".join(
+    line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "util" / "KeyCodeInputParser.kt")
+)
+ble_manager_code = "\n".join(
+    line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "ble" / "BleManager.kt")
+)
+floating_service_code = "\n".join(
+    line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "service" / "FloatingBatteryService.kt")
+)
+check(
+    "ARCH-50",
+    "全量复查七项防回退（输入安全/并发缓存/资源回收/协程幂等）",
+    "KeyCodeInputParser.parseNumeric(" in km_manager_code
+    and "toIntOrNull(" in input_parser_code
+    and km_manager_code.count("ConcurrentHashMap<") >= 4
+    and bool(re.search(r"@Volatile\s+private var keyLayoutLoaded", read(JAVA / "com" / "batteryanalyzer" / "keymap" / "KeyMappingManager.kt")))
+    and "unregisterClassicDiscoveryReceiver()" in ble_manager_code
+    and "it.root.recycle()" in soft_keyboard_helper_code
+    and "if (monitoringStarted) return" in floating_service_code
+    and "thresholdJob?.cancel()" in view_model_code
+    and "combine(" in view_model_code
+    and (TEST / "java" / "com" / "batteryanalyzer" / "util" / "KeyCodeInputParserTest.kt").exists(),
+    "手动输入溢出、跨线程 HashMap 竞争、重复注册广播、未回收窗口根节点、重复启动采集协程与未取消设备阈值订阅均属真实缺陷，必须固化为守卫",
+)
+
+# ARCH-51 虚拟 display / 全屏窗口下必须按聚焦 display 限域，且 IME 可见性不得跨 display 误判
+input_window_policy_code = "\n".join(
+    line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "util" / "InputWindowPolicy.kt")
+)
+check(
+    "ARCH-51",
+    "虚拟 display 聚焦范围与同 display IME 可见性判定",
+    "val displayId: Int = -1" in input_window_policy_code
+    and "focusedDisplays" in input_window_policy_code
+    and "fun imeVisibleOnDisplay(" in input_window_policy_code
+    and "InputWindowPolicy.imeVisibleOnDisplay(" in soft_keyboard_helper_code
+    and "focusDisplayId(windows)" in soft_keyboard_helper_code
+    and "displayId = c.displayId" in soft_keyboard_helper_code
+    and "窗口判定: focusDisplay=" in soft_keyboard_helper_code
+    and (TEST / "java" / "com" / "batteryanalyzer" / "util" / "InputWindowPolicyTest.kt").exists(),
+    "OpenWorkbench 为每个应用窗口创建独立 VirtualDisplay；跨 display 的 IME 残留窗口会让 745 误判为已显示而走关闭分支，候选窗口也必须限定在聚焦 display 内",
+)
+
+# ARCH-52 无障碍窗口树未暴露 TYPE_INPUT_METHOD 时，必须用系统 mInputShown 交叉校验
+ime_diagnostic_code = "\n".join(
+    line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "keymap" / "ImeDiagnostic.kt")
+)
+ime_snapshot_code = "\n".join(
+    line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "util" / "ImeTrackerSnapshot.kt")
+)
+check(
+    "ARCH-52",
+    "YOYO 浮窗大屏 IME 系统 mInputShown 交叉校验",
+    "fun parseInputShown(dump: String): Boolean?" in ime_snapshot_code
+    and "fun dumpInputShownSync(" in ime_diagnostic_code
+    and "ImeTrackerSnapshot.parseInputShown(dump)" in ime_diagnostic_code
+    and "ImeDiagnostic.dumpInputShownSync()" in soft_keyboard_helper_code
+    and "toggle.decide(effectiveVisible, now)" in soft_keyboard_helper_code
+    and "val systemShown = if (visible == true || heightVisible == true) null" in soft_keyboard_helper_code
+    and "parseInputShown extracts system authoritative state" in "\n".join(
+        line for _, line in code_lines(TEST / "java" / "com" / "batteryanalyzer" / "util" / "ImeTrackerSnapshotTest.kt")
+    ),
+    "YOYO 浮窗大屏下 ImeTracker 已 onShown，但无障碍 service.windows 不暴露 TYPE_INPUT_METHOD；仅看窗口树会把关闭误判为打开并反复点击打断 IME",
+)
+
+# ARCH-53 YOYO 全屏软键盘：快速 IMM 高度事实源 + UNKNOWN 绝不猜隐藏 + 可点击输入框优先
+ime_visibility_code = "\n".join(
+    line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "util" / "ImeVisibilityDecision.kt")
+)
+ime_probe_code = "\n".join(
+    line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "util" / "ImeVisibilityProbe.kt")
+)
+check(
+    "ARCH-53",
+    "YOYO 全屏 IMM 高度探测与未知态 NO_OP 收敛",
+    "fun resolve(" in ime_visibility_code
+    and "ImeVisibility.UNKNOWN" in ime_visibility_code
+    and "getInputMethodWindowVisibleHeight" in ime_probe_code
+    and "ImeVisibilityProbe.visibleHeightProbe(" in soft_keyboard_helper_code
+    and "ImeVisibilityDecision.resolve(visible, heightVisible, systemShown)" in soft_keyboard_helper_code
+    and "if (effectiveVisible == null)" in soft_keyboard_helper_code
+    and "ImeVisibility.UNKNOWN" in "\n".join(
+        line for _, line in code_lines(TEST / "java" / "com" / "batteryanalyzer" / "util" / "ImeVisibilityDecisionTest.kt")
+    ),
+    "280KB CRITICAL 快照中 mInputShown 位于 97%，700ms 同步读取会截断返回 null；旧写法 systemShown ?: visible 把未知猜成隐藏，745 反复发 SHOW 打断 YOYO 已显示的 IME",
+)
+
+# ARCH-54 遮挡安全选点：焦点节点不得压过可见可点节点，dumpAsync 权限拒绝必须走 Shizuku 兜底
+editable_policy_code = "\n".join(
+    line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "util" / "EditableNodePolicy.kt")
+)
+ime_diag_code = "\n".join(
+    line for _, line in code_lines(JAVA / "com" / "batteryanalyzer" / "keymap" / "ImeDiagnostic.kt")
+)
+check(
+    "ARCH-54",
+    "遮挡安全选点与 mInputShown Shizuku 事实源兜底",
+    "compareBy<EditableCandidate> { !it.clickable }" in editable_policy_code
+    and "occludedBounds.none" in editable_policy_code
+    and "EditableNodePolicy.pick(" in soft_keyboard_helper_code
+    and "选点: 来源=" in soft_keyboard_helper_code
+    and "MIN_REAL_DUMP_BYTES" in ime_diag_code
+    and "dumpInputShownViaShizuku()" in ime_diag_code
+    and "focusedButOccludedNodeIsRejected" in "\n".join(
+        line for _, line in code_lines(TEST / "java" / "com" / "batteryanalyzer" / "util" / "EditableNodePolicyTest.kt")
+    ),
+    "YOYO 全屏焦点节点中心 (1908,2010.5) 被遮挡，手势 success=true 却无 SHOW_SOFT_INPUT；进程内 dumpAsync 仅返回 133 字节权限拒绝文本，必须经 Shizuku 读 mInputShown",
 )
 
 # ARCH-00 守卫自测：防止规则本身退化成假阴性

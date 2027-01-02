@@ -10,8 +10,14 @@ import android.provider.Settings
 import android.util.Log
 import android.view.KeyEvent
 import com.batteryanalyzer.data.BatteryRepository
+import com.batteryanalyzer.data.PreferencesManager
 import com.batteryanalyzer.model.CustomKeyCode
 import com.batteryanalyzer.model.DeviceKeyMapping
+import com.batteryanalyzer.util.KeyCodeInputParser
+import com.batteryanalyzer.util.KeyMappingGate
+import com.batteryanalyzer.util.SoftKeyboardRuleMigration
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -24,6 +30,7 @@ import rikka.shizuku.Shizuku
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.lang.reflect.Modifier
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -161,18 +168,20 @@ object KeyMappingManager {
     }
 
     // ============ v6.4: Linux→Android 键值反向映射缓存 ============
+    // 跨线程读写（dbScope 初始化、无障碍 onKeyEvent、getevent 线程），必须用 ConcurrentHashMap
     /** Linux 键值 → Android 键值 映射 (通过学习模式或 .kl 文件建立) */
-    private val linuxToAndroidMap = mutableMapOf<Int, Int>()
+    private val linuxToAndroidMap = ConcurrentHashMap<Int, Int>()
     /** Android 键值 → Linux 键值 反向映射 */
-    private val androidToLinuxMap = mutableMapOf<Int, Int>()
-    /** .kl 文件是否已加载 */
+    private val androidToLinuxMap = ConcurrentHashMap<Int, Int>()
+    /** .kl 文件是否已加载（后台线程写、getevent 线程轮询读，必须 volatile） */
+    @Volatile
     private var keyLayoutLoaded = false
 
-    // ============ 运行时自定义键值缓存 ============
+    // ============ 运行时自定义键值缓存（跨线程读写，必须并发安全） ============
     /** 从数据库加载的自定义键值，合并到名称→代码字典 */
-    private val customNamesToCode = mutableMapOf<String, Int>()
+    private val customNamesToCode = ConcurrentHashMap<String, Int>()
     /** 从数据库加载的自定义键值，合并到代码→名称字典 */
-    private val customCodesToName = mutableMapOf<Int, String>()
+    private val customCodesToName = ConcurrentHashMap<Int, String>()
 
     // ============ 每设备状态 v6.0: 支持多映射列表 ============
 
@@ -187,6 +196,14 @@ object KeyMappingManager {
     /** 全设备已启用映射：无障碍运行时拦截的唯一事实源，由 DB Flow 自动推送，与 UI 当前选中设备无关 */
     private val _allEnabledMappings = MutableStateFlow<List<DeviceKeyMapping>>(emptyList())
     val allEnabledMappings: StateFlow<List<DeviceKeyMapping>> = _allEnabledMappings.asStateFlow()
+
+    /** DB Flow 是否已首次发射；未发射前才允许回退到当前设备内存列表 */
+    @Volatile
+    private var allMappingsLoaded = false
+
+    /** 控制中心「键值映射」总开关：运行时唯一门控，与单台设备的规则 isEnabled 正交 */
+    @Volatile
+    private var masterEnabled = false
 
     /** 当前 UI 中正在编辑/学习的映射 ID (0 表示无) */
     private val _currentEditingMappingId = MutableStateFlow(0L)
@@ -333,6 +350,7 @@ object KeyMappingManager {
         initShizuku()
         refreshCustomKeyCodes()
 
+        val appCtx = context.applicationContext
         // 全设备映射订阅：任何增删改/启停自动推送到运行时拦截链，
         // 不再依赖「当前打开的设备页」，根治多设备只有最后一台生效的问题。
         repository?.keyMappingDao?.getAllMappingsFlow()?.let { flow ->
@@ -340,11 +358,71 @@ object KeyMappingManager {
                 flow.collect { rows ->
                     kotlinx.coroutines.withContext(Dispatchers.Main) {
                         _allEnabledMappings.value = rows.filter { it.isEnabled }
+                        allMappingsLoaded = true
                     }
                 }
             }
         }
-            initialized = true
+        // 3.0C: 控制中心总开关直接订阅 DataStore（单一事实源），
+        // 无障碍服务早于 Activity 启动时运行时门控同样生效。
+        dbScope.launch {
+            val prefsMgr = PreferencesManager(appCtx)
+            masterEnabled = prefsMgr.keyMappingEnabled.first()
+            launch {
+                prefsMgr.keyMappingEnabled.distinctUntilChanged().collect { enabled ->
+                    masterEnabled = enabled
+                    Log.i(TAG, "键值映射总开关: $enabled")
+                }
+            }
+            // 总开关关闭时迁移只写标记，绝不替用户默认启用 745
+            migrate745SoftKeyboardRule(appCtx)
+        }
+        initialized = true
+        }
+    }
+
+    /** 控制中心总开关变更入口：只更新运行时门控，不改写用户已保存的逐条规则 */
+    fun setMasterEnabled(enabled: Boolean) {
+        masterEnabled = enabled
+        Log.i(TAG, "键值映射总开关(运行时门控): $enabled")
+    }
+
+    /**
+     * 一次性迁移：仅当总开关开启、从未迁移过且全设备不存在任何 745 规则时，
+     * 在实体键盘设备上插入一条默认启用的 745 → 软键盘规则。
+     * 已存在 745 规则（含用户手动禁用）或总开关关闭时只写迁移标记，绝不覆盖用户配置。
+     */
+    private fun migrate745SoftKeyboardRule(context: Context) {
+        val repo = repository ?: return
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(SoftKeyboardRuleMigration.KEY_MIGRATED, false)) return
+        dbScope.launch {
+            val all = repo.keyMappingDao.getAll()
+            val migratedBefore = prefs.getBoolean(SoftKeyboardRuleMigration.KEY_MIGRATED, false)
+            if (!masterEnabled || !SoftKeyboardRuleMigration.shouldMigrate(migratedBefore, all.map { it.sourceKeyCode })) {
+                prefs.edit().putBoolean(SoftKeyboardRuleMigration.KEY_MIGRATED, true).apply()
+                Log.i(TAG, "跳过 745 规则迁移: 总开关=$masterEnabled, 已有745规则=${all.any { it.sourceKeyCode == 745 }}")
+                return@launch
+            }
+            val devices = repo.getAllDevicesList().filter { it.isInputDevice }
+            val host = SoftKeyboardRuleMigration.pickHostDevice(
+                devices.map { SoftKeyboardRuleMigration.HostDevice(it.id, it.name) }
+            )
+            if (host != null) {
+                repo.keyMappingDao.insert(
+                    DeviceKeyMapping(
+                        deviceId = host,
+                        sourceKeyCode = SoftKeyboardRuleMigration.SOURCE_KEY_VOICE_INPUT,
+                        sourceLabel = "语音输入法唤醒",
+                        targetKeyCode = -1,
+                        actionType = DeviceKeyMapping.ACTION_SHOW_SOFT_KEYBOARD,
+                        isEnabled = true,
+                        injectionMethod = _availableInjectionMethod.value.name,
+                    )
+                )
+                Log.i(TAG, "745 软键盘规则迁移完成: deviceId=$host")
+            }
+            prefs.edit().putBoolean(SoftKeyboardRuleMigration.KEY_MIGRATED, true).apply()
         }
     }
 
@@ -640,12 +718,16 @@ object KeyMappingManager {
 
     /**
      * 获取全设备所有已启用的映射 (供无障碍服务使用)。
-     * 与当前 UI 选中的单台设备无关；DB Flow 尚未首次发射时回退到已加载的当前设备列表。
+     * 与当前 UI 选中的单台设备无关；仅当 DB Flow 尚未首次发射时回退到当前设备内存列表。
+     * 控制中心总开关关闭时由 [KeyMappingGate] 统一返回空列表，杜绝「关了总开关仍弹软键盘」。
      */
     fun getEnabledMappings(): List<DeviceKeyMapping> {
-        val all = _allEnabledMappings.value
-        val source = all.ifEmpty { _mappingsList.value.filter { it.isEnabled } }
-        return source.filter { DeviceKeyMapping.isRuleReady(it) }
+        val source = if (allMappingsLoaded) _allEnabledMappings.value
+                     else _mappingsList.value.filter { it.isEnabled }
+        return KeyMappingGate.allowed(
+            masterEnabled,
+            source.filter { DeviceKeyMapping.isRuleReady(it) },
+        )
     }
 
     /** 更新映射动作类型（注入目标键值 / 唤出软键盘） */
@@ -1349,29 +1431,17 @@ object KeyMappingManager {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return Pair(-1, "")
 
-        // 十六进制: 0x...
-        val hexPattern = Regex("^0[xX]([0-9a-fA-F]+)$")
-        hexPattern.find(trimmed)?.let { match ->
-            val code = match.groupValues[1].toInt(16)
-            val name = lookupCodeName(code)
-            return Pair(code, if (name != null) "$name ($code)" else "十六进制键值 ($code)")
+        // 数值解析统一委托纯 JVM 解析器；超长数字/十六进制溢出时安全拒绝，避免手动输入崩溃
+        val numeric = KeyCodeInputParser.parseNumeric(trimmed)
+            ?: return Pair(-1, "")
+        val isHex = trimmed.startsWith("0x", ignoreCase = true)
+        val name = lookupCodeName(numeric)
+        val label = when {
+            name != null -> "$name ($numeric)"
+            isHex -> "十六进制键值 ($numeric)"
+            else -> "自定义键值 ($numeric)"
         }
-
-        // 纯数字
-        val numPattern = Regex("^(-?\\d+)$")
-        numPattern.find(trimmed)?.let { match ->
-            val code = match.groupValues[1].toInt()
-            val name = lookupCodeName(code)
-            return Pair(code, if (name != null) "$name ($code)" else "自定义键值 ($code)")
-        }
-
-        // 混合格式：包含数字优先提取
-        val mixedNum = Regex("(\\d+)").find(trimmed)?.groupValues?.get(1)
-        if (mixedNum != null) {
-            val code = mixedNum.toInt()
-            val name = lookupCodeName(code)
-            return Pair(code, if (name != null) "$name ($code)" else "自定义键值 ($code)")
-        }
+        return Pair(numeric, label)
 
         // 英文名查找（先查内置字典，再查自定义字典）
         val upper = trimmed.uppercase().replace(" ", "_")

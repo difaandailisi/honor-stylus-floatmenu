@@ -371,7 +371,7 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // 745 唤出软键盘入口已按用户决定隐藏；底层代码保留以便日后系统行为变化时恢复
+                    // 745 唤出软键盘入口已归位到「键值映射」页（含一键配置与能力边界说明）
 
                     Spacer(modifier = Modifier.height(16.dp))
                     HorizontalDivider(color = DischargingOrange.copy(alpha = 0.2f))

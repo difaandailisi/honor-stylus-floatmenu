@@ -388,8 +388,9 @@ Android 在检测到硬件键盘时会默认抑制软键盘，涉及两道开关
 // 事实源：AccessibilityService.windows 中 TYPE_INPUT_METHOD 窗口（需 flagRetrieveInteractiveWindows）
 val visible = isInputMethodWindowVisible(service)
 val intent  = toggle.decide(visible, now)          // SoftKeyboardToggle，350ms settle 窗口
-// SHOW：setShowMode(SHOW_MODE_IGNORE_HARD_KEYBOARD) + refocusEditableNode(service)，
-//       由目标 App 自己的 ImeFocusController 发起 IME 显示；绝不调用 toggleSoftInput
+// SHOW：setShowMode(SHOW_MODE_IGNORE_HARD_KEYBOARD) + 点击聚焦窗口可编辑节点
+//       （ACTION_CLICK → dispatchGesture 兜底），由目标 App 自己的 ImeFocusController
+//       发起 ORIGIN_CLIENT / SHOW_SOFT_INPUT；绝不调用 toggleSoftInput
 // HIDE：setShowMode(SHOW_MODE_HIDDEN)，400ms 后恢复 SHOW_MODE_AUTO
 ```
 
@@ -397,6 +398,7 @@ val intent  = toggle.decide(visible, now)          // SoftKeyboardToggle，350ms
 - `SHOW_MODE_IGNORE_HARD_KEYBOARD` 是 API 24+ `AccessibilityService.SoftKeyboardController` 的专用模式，用户手动切换键盘会把它复位为 `AUTO`，所以**每次触发都要重设**（显示后 150ms 再复查补设一次）。
 - 350ms settle 窗口内若真实窗口状态尚未跟上上一次意图，忽略重复按键；窗口列表不可用时用 2s TTL 的本地兜底状态。
 - **触发源必须是无障碍能收到的键**（如 745），触发条件为 `SoftKeyboardHelper.hasPhysicalKeyboard()` 为真（实体/蓝牙键盘已连接），避免无键盘时误弹；且必须确认本服务的 `KeyMappingService` 仍在 `settings get secure enabled_accessibility_services` 中，否则 `onKeyEvent` 根本不会被调用。
+- **节点定向（2026-01-02 真机验证）**：候选窗口由纯 JVM `InputWindowPolicy.rank` 按 `isFocused` 绝对优先排序，存在聚焦窗口时禁止跨包名回退到旧窗口；对可编辑节点先 `ACTION_CLICK`，被拒则 `dispatchGesture` 点其 bounds 中心（需 `canPerformGestures="true"`），等价于人点输入框，让前台 App 自己发起 SHOW。找不到可编辑节点时直接返回且**不修改系统开关**（桌面、全屏 SurfaceView 前台属预期不支持）。
 - 若目标是 **V+ 串流里的远程输入框**：V+ 的 `SurfaceView` 无 Android `InputConnection`，系统软键盘无法直接输入，需要走 V+ 菜单的「本地输入法」（`Game.toggleKeyboard()` → `StreamView.setTextInputEnabled(true)` → `RemoteImeController.kt`），与本项目的系统 IME 弹出是两条链路。
 
 ### 5.3 为什么 760 唤不出软键盘

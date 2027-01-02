@@ -23,6 +23,7 @@ import com.batteryanalyzer.service.FloatingBatteryService
 import com.batteryanalyzer.util.DeviceMappingStats
 import com.batteryanalyzer.util.MappingCount
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -216,7 +217,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             preferencesManager.keyMappingEnabled.distinctUntilChanged().collect { enabled ->
                 _keyMappingEnabled.value = enabled
-                com.batteryanalyzer.keymap.KeyMappingManager.applyEnabled(enabled)
+                // 3.0C: 总开关只更新运行时门控，绝不批量改写某台设备的 DB 规则
+                com.batteryanalyzer.keymap.KeyMappingManager.setMasterEnabled(enabled)
             }
         }
         viewModelScope.launch {
@@ -226,22 +228,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         // 当选中的设备变化时，重新加载分析数据 + 同步该设备的阈值
+        // 阈值订阅必须随设备切换取消旧协程，否则旧设备阈值变化会覆盖当前设备 UI 且泄漏协程
+        var thresholdJob: Job? = null
         viewModelScope.launch {
             _selectedDeviceId.collect { id ->
+                thresholdJob?.cancel()
+                thresholdJob = null
                 if (id > 0) {
                     loadAnalysis(id)
                     loadPowerAnalysis(id)
                     loadLongTermAnalysis(id)
                     loadCurveData()
                     // 同步选中设备的阈值到 UI StateFlow
-                    launch {
-                        preferencesManager.getDeviceChargeAlertLevel(id).distinctUntilChanged().collect {
-                            _chargeAlertLevel.value = it
-                        }
-                    }
-                    launch {
-                        preferencesManager.getDeviceLowBatteryAlertLevel(id).distinctUntilChanged().collect {
-                            _lowBatteryAlertLevel.value = it
+                    thresholdJob = launch {
+                        combine(
+                            preferencesManager.getDeviceChargeAlertLevel(id).distinctUntilChanged(),
+                            preferencesManager.getDeviceLowBatteryAlertLevel(id).distinctUntilChanged(),
+                        ) { charge, low -> charge to low }.collect { (charge, low) ->
+                            _chargeAlertLevel.value = charge
+                            _lowBatteryAlertLevel.value = low
                         }
                     }
                 }
@@ -700,6 +705,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleKeyMapping(enabled: Boolean) {
         _keyMappingEnabled.value = enabled
+        com.batteryanalyzer.keymap.KeyMappingManager.setMasterEnabled(enabled)
         viewModelScope.launch {
             preferencesManager.setKeyMappingEnabled(enabled)
         }

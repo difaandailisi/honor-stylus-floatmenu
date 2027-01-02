@@ -136,12 +136,13 @@ class KeyMappingService : AccessibilityService() {
                 // 该动作由 SoftKeyboardToggle 的收敛窗口统一防连按，跳过 300ms 通用防抖，
                 // 否则「按一次打开、再按一次关闭」的第二次按键会被通用防抖吞掉。
                 if (mapping.actionType == DeviceKeyMapping.ACTION_SHOW_SOFT_KEYBOARD) {
-                    if (!SoftKeyboardHelper.hasPhysicalKeyboard(applicationContext)) {
-                        Log.d(TAG, "软键盘动作已跳过：未连接实体/蓝牙键盘")
+                    val physicalKeyboard = SoftKeyboardHelper.hasPhysicalKeyboard(applicationContext)
+                    if (!physicalKeyboard) {
+                        Log.i(TAG, "软键盘动作已跳过：未连接实体/蓝牙键盘（放行原键）")
                         return false
                     }
                     val result = SoftKeyboardHelper.toggleFromAccessibility(this)
-                    Log.i(TAG, "映射命中→软键盘切换: $result")
+                    Log.i(TAG, "映射命中→软键盘切换(实体键盘=$physicalKeyboard): $result")
                     // 只读诊断：记录系统 IME 跟踪的真实 SHOW 结果，不改变弹窗动作
                     ImeDiagnostic.scheduleAfterToggle()
                     return true
@@ -214,6 +215,10 @@ class KeyMappingService : AccessibilityService() {
         val filterFlag = android.accessibilityservice.AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
         val enabled = serviceInfo?.flags?.and(filterFlag) == filterFlag
         Log.i(TAG, "按键过滤标志: $enabled (SDK=${Build.VERSION.SDK_INT})")
+
+        // canPerformGestures 是 capability 而非 flag；ACTION_CLICK 被拒绝时需 dispatchGesture 兜底
+        val cap = android.accessibilityservice.AccessibilityServiceInfo.CAPABILITY_CAN_PERFORM_GESTURES
+        Log.i(TAG, "手势能力: ${serviceInfo?.capabilities?.and(cap) == cap} (caps=${serviceInfo?.capabilities})")
     }
 
     override fun onDestroy() {

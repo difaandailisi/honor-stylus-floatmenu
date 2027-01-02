@@ -14,7 +14,7 @@ val BASE_CODE = 10
 val BASE_VERSION = "3.0"
 val STEP_PER_MINOR = 5
 val LETTER_COUNT = 26
-val APP_VERSION_CODE = 10
+val APP_VERSION_CODE = 18
 
 fun appVersionNameFor(code: Int): String {
     require(code >= BASE_CODE) { "versionCode must be >= $BASE_CODE" }

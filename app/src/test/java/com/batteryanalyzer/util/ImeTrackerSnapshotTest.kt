@@ -60,4 +60,12 @@ class ImeTrackerSnapshotTest {
         assertEquals("", s.curClient)
         assertFalse(s.inputShown)
     }
+
+    @Test
+    fun `parseInputShown extracts system authoritative state and stays null when missing`() {
+        assertEquals(false, ImeTrackerSnapshot.parseInputShown(sample))
+        assertEquals(true, ImeTrackerSnapshot.parseInputShown(sample.replace("mInputShown=false", "mInputShown=true")))
+        assertEquals(null, ImeTrackerSnapshot.parseInputShown("mImeTrackerService#History:\n"))
+        assertEquals(true, ImeTrackerSnapshot.parseInputShown("mInputShown=false\nmInputShown=true\n"))
+    }
 }

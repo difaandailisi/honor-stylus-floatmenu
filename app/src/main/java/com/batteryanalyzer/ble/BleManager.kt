@@ -440,6 +440,8 @@ class BleManager private constructor(private val context: Context) {
     @SuppressLint("MissingPermission")
     private fun startClassicDiscovery(scope: CoroutineScope) {
         try {
+            // 重复扫描前必须先注销旧 receiver，否则旧实例泄漏并重复处理 ACTION_FOUND
+            unregisterClassicDiscoveryReceiver()
             if (bluetoothAdapter.isDiscovering) bluetoothAdapter.cancelDiscovery()
             classicDiscoveryReceiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context, intent: Intent) {
@@ -474,6 +476,12 @@ class BleManager private constructor(private val context: Context) {
         } catch (e: Exception) {
             scope.launch { _errorMessage.emit("经典蓝牙扫描失败: ${e.message}") }
         }
+    }
+
+    private fun unregisterClassicDiscoveryReceiver() {
+        try { classicDiscoveryReceiver?.let { context.unregisterReceiver(it) } }
+        catch (e: Exception) { Log.e(TAG, "Unregister receiver error: ${e.message}") }
+        classicDiscoveryReceiver = null
     }
 
     private fun addClassicDevice(device: BluetoothDevice, rssi: Int) {
@@ -570,8 +578,7 @@ class BleManager private constructor(private val context: Context) {
     fun stopScan() {
         try { bluetoothAdapter.bluetoothLeScanner?.stopScan(bleScanCallback) } catch (e: Exception) { Log.e(TAG, "Stop BLE scan error: ${e.message}") }
         try { bluetoothAdapter.cancelDiscovery() } catch (e: Exception) { Log.e(TAG, "Cancel classic discovery error: ${e.message}") }
-        try { classicDiscoveryReceiver?.let { context.unregisterReceiver(it) } } catch (e: Exception) { Log.e(TAG, "Unregister receiver error: ${e.message}") }
-        classicDiscoveryReceiver = null
+        unregisterClassicDiscoveryReceiver()
         scanJob?.cancel()
         _isScanning.value = false
         CrashExitMonitor.exitContext("BLE_SCAN")

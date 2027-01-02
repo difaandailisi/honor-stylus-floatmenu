@@ -98,6 +98,9 @@ class FloatingBatteryService : Service(), ComponentCallbacks {
 
     // 窗口添加状态（防止重复 addView）
     private var isWindowAdded = false
+    /** 监控采集幂等门控：防止重复 onStartCommand 叠加无限采集协程 */
+    @Volatile
+    private var monitoringStarted = false
 
     private var density = 1f
     /** 最近一次生效的显示边界，用于旋转/分屏后按比例重定位 */
@@ -385,6 +388,8 @@ class FloatingBatteryService : Service(), ComponentCallbacks {
     // ========================= 电量监控 =========================
 
     private fun startMonitoring() {
+        if (monitoringStarted) return
+        monitoringStarted = true
 
         // 主数据源：从 BatteryMonitorService 共享快照获取
         scope.launch {
@@ -531,6 +536,7 @@ class FloatingBatteryService : Service(), ComponentCallbacks {
         RemarkSyncManager.unregister(this, remarkReceiver)
         remarkReceiver = null
         isWindowAdded = false
+        monitoringStarted = false
         try {
             rootContainer?.let { windowManager.removeView(it) }
         } catch (_: Exception) {}

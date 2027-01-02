@@ -42,6 +42,18 @@ object ImeTrackerSnapshot {
     private val curClientRegex = Regex("""^\s*mCurClient=(.+)$""")
     private val inputShownRegex = Regex("""^\s*mInputShown=(true|false)""")
 
+    /**
+     * 只读提取系统 `mInputShown` 当前状态；未读到此字段时返回 null（不猜测为 false）。
+     * 用于无障碍窗口树未暴露 `TYPE_INPUT_METHOD` 时交叉校验软键盘是否真的已显示。
+     */
+    fun parseInputShown(dump: String): Boolean? {
+        var result: Boolean? = null
+        dump.lineSequence().forEach { line ->
+            inputShownRegex.find(line)?.let { result = it.groupValues[1] == "true" }
+        }
+        return result
+    }
+
     fun parse(dump: String, afterId: Int = -1): ImeSnapshotSummary {
         val traces = mutableListOf<ImeShowTrace>()
         var curClient = ""

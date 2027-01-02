@@ -57,7 +57,7 @@
 - **多设备全局生效**：运行时事实源是全设备已启用规则，不随当前打开的设备切换而失效；设置页「控制中心」提供多设备映射概览（逐台显示已启用/总规则数与生效状态）
 - 升级或重启后已保存的设备与规则不丢失，进程级幂等初始化，不依赖是否进入映射页
 - Shizuku 瞬时命令统一执行，不访问远程 `Process` 状态 API；按源键维度防抖，避免误吞与重复按键
-- `745` 语音键「唤出软键盘」入口已隐藏（受 Android 17 / 荣耀前台窗口与 IME 权限边界限制，第三方无障碍服务无法可靠替前台应用发起 IME SHOW）；底层实现与已保存旧规则保留兼容，详见 [实战 Bug 与修复档案](docs/field-bugs-and-fixes.md)
+- `745` 语音键「唤出软键盘」：对聚焦窗口的可编辑节点先 `ACTION_CLICK`，被拒则 `dispatchGesture` 点其中心，让前台 App 自己发起 `SHOW_SOFT_INPUT`（按一次开、再按一次关）；多窗口按 `isFocused` 绝对优先且不回退旧窗口。适用带输入框的普通应用，桌面与全屏 SurfaceView 串流界面无输入节点时直接跳过、不误改系统开关，详见 [实战 Bug 与修复档案](docs/field-bugs-and-fixes.md)
 - 支持一键清除与恢复原始值
 
 ## 技术架构
@@ -134,8 +134,8 @@ python scripts/check-architecture.py
 gradlew.bat -p <项目根> :app:testDebugUnitTest --tests <纯 JVM 单测类>
 ```
 
-- 静态架构守卫：**48/48 blocking passed**（`ARCH-00` ~ `ARCH-46`，覆盖悬浮窗动态边界、多设备全局映射、745 只读诊断、屏蔽应用选择器、自身过滤、并发可见性、日志落盘与版本命名规则等）
-- 纯 JVM 单元测试：**17 个测试类 / 77 项，0 failures / 0 errors / 0 skipped**
+- 静态架构守卫：**56/56 blocking passed**（`ARCH-00` ~ `ARCH-54`，覆盖悬浮窗动态边界、多设备全局映射、745 软键盘转正与只读诊断、屏蔽应用选择器、自身过滤、并发可见性、日志落盘、版本命名规则、多窗口聚焦策略、745 规则升级迁移、总开关唯一运行时门控、全量复查七项防回退、虚拟 display 聚焦限域、YOYO 浮窗 IME 系统事实源交叉校验、YOYO 全屏 IMM 高度探测与遮挡安全选点等）
+- 纯 JVM 单元测试：**23 个测试类 / 114 项，0 failures / 0 errors / 0 skipped**
 - 完整单测清单与快速命令见 `AGENTS.md` 不变量 13
 
 ## 🏷️ 版本与命名规则
@@ -147,8 +147,13 @@ gradlew.bat -p <项目根> :app:testDebugUnitTest --tests <纯 JVM 单测类>
 |---|---|---|
 | 10（当前基线） | `3.0` | `BatteryAnalyzer-v3.0-debug.apk` |
 | 11 | `3.0A` | `BatteryAnalyzer-v3.0A-debug.apk` |
+| 12 | `3.0B` | `BatteryAnalyzer-v3.0B-debug.apk` |
+| 13 | `3.0C` | `BatteryAnalyzer-v3.0C-debug.apk` |
+| 14 | `3.0D` | `BatteryAnalyzer-v3.0D-debug.apk` |
 | 15 | `3.0E` | `BatteryAnalyzer-v3.0E-debug.apk` |
 | 16 | `3.1F` | `BatteryAnalyzer-v3.1F-debug.apk` |
+| 17 | `3.1G` | `BatteryAnalyzer-v3.1G-debug.apk` |
+| 18 | `3.1H` | `BatteryAnalyzer-v3.1H-debug.apk` |
 | 36 | `3.5Z` | `BatteryAnalyzer-v3.5Z-debug.apk` |
 | 37 | `3.5A` | `BatteryAnalyzer-v3.5A-debug.apk` |
 
