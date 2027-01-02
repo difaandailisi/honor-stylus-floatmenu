@@ -128,6 +128,7 @@ HandwritingPenBattery/
 │   ├── README.md                    # 文档索引、证据来源与复现方法
 │   ├── field-bugs-and-fixes.md      # 实战 Bug 与修复档案（v3.0–3.1H）
 │   ├── honor-keycodes-complete.md   # 荣耀全量键值表与输入链路
+│   ├── app-keycode-discovery-and-mapping.md # App 键值查找与拦截映射源码详解
 │   ├── honor-magnetic-keyboard-right-click.md      # 磁吸键盘右键机制
 │   ├── honor-magnetic-keyboard-adb-inventory.md    # ADB 全量硬件/手势/隐藏功能清单
 │   └── rules/                       # 键码命名空间 / 状态机 / 持久化 / UI 体积规则
@@ -148,6 +149,7 @@ HandwritingPenBattery/
 - [研究文档索引与复现方法](docs/README.md)
 - [实战 Bug 与修复档案](docs/field-bugs-and-fixes.md) — 实战故障的「现象 → 根因 → 修复 → 防回退守卫」
 - [荣耀键值全表与软键盘链路](docs/honor-keycodes-complete.md)
+- [App 键值查找与拦截映射源码详解](docs/app-keycode-discovery-and-mapping.md) — 荣耀三层特殊格式、设备发现、自学习、命名空间隔离、运行时拦截与三层注入，逐段附真实代码
 - [磁吸键盘右键机制](docs/honor-magnetic-keyboard-right-click.md)
 - [ADB 全量功能清单（触摸板 / 未启用 / 隐藏功能）](docs/honor-magnetic-keyboard-adb-inventory.md)
 

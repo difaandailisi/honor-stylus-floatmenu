@@ -8,6 +8,7 @@
 |---|---|
 | [`field-bugs-and-fixes.md`](./field-bugs-and-fixes.md) | **实战 Bug 与修复档案**：v3.0 使用过程中发现的 18 类故障，逐条给出「现象 → 根因 → 修复 → 防回退守卫」 |
 | [`honor-keycodes-complete.md`](./honor-keycodes-complete.md) | **荣耀键值全表**：三个键值空间（HID Usage / evdev / Android KeyEvent）的隔离、289–765 OEM 常量、捕获/监听/映射/软键盘完整链路、真笔手势入口 |
+| [`app-keycode-discovery-and-mapping.md`](./app-keycode-discovery-and-mapping.md) | **App 键值查找与拦截映射源码详解**：荣耀三层特殊格式（`getevent -t` / `.kl` / framework OEM 常量）、设备发现、自学习、命名空间隔离、Room 门控、三层注入与真笔 755 独立通道，逐段附真实代码 |
 | [`honor-magnetic-keyboard-right-click.md`](./honor-magnetic-keyboard-right-click.md) | **磁吸键盘右键机制**：`BTN_RIGHT(273)` → `MotionEvent.BUTTON_SECONDARY` / `ACTION_CONTEXT_CLICK`，为什么无障碍 `onKeyEvent` 收不到 |
 | [`honor-magnetic-keyboard-adb-inventory.md`](./honor-magnetic-keyboard-adb-inventory.md) | **ADB 全量功能清单**：4 个 HID 子节点、`.idc` 22 行、`.kl` 102 key + 11 LED、Consumer Control 148 能力位、触控板 220 项手势参数（15 启用 / 28 禁用）、隐藏与未启用功能成因分类 |
 
